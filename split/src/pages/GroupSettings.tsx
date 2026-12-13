@@ -4,8 +4,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../supabaseClient'
 import { useAuth } from '../contexts/AuthContext'
 import { getInitials, formatDate } from '../utils/formatters'
-import { ArrowLeft, Plus, X, Trash2, UserMinus, Mail, AlertTriangle, Copy } from 'lucide-react'
+import { ArrowLeft, Plus, X, Trash2, UserMinus, Mail, AlertTriangle, Copy, Bell } from 'lucide-react'
 import type { GroupMember, GroupInvite } from '../types'
+import { createAndDispatchGroupInvite, buildInviteMailtoHref } from '../utils/invites'
 
 export function GroupSettings() {
   const { id } = useParams<{ id: string }>()
@@ -14,6 +15,7 @@ export function GroupSettings() {
   const qc = useQueryClient()
   const [emailInput, setEmailInput] = useState('')
   const [emailError, setEmailError] = useState('')
+  const [inviting, setInviting] = useState(false)
   const [toast, setToast] = useState('')
 
   const showToast = (msg: string) => {
@@ -29,10 +31,23 @@ export function GroupSettings() {
         supabase.from('group_members').select('*, users(id, email, full_name)').eq('group_id', id),
         supabase.from('group_invites').select('*').eq('group_id', id).eq('status', 'pending'),
       ])
+      const invites = (invitesRes.data || []) as GroupInvite[]
+      const inviteEmails = invites.map((inv) => inv.email.toLowerCase())
+      let registeredEmails = new Set<string>()
+      if (inviteEmails.length > 0) {
+        const { data: matchedUsers } = await supabase
+          .from('users')
+          .select('email')
+          .in('email', inviteEmails)
+        registeredEmails = new Set(
+          (matchedUsers || []).map((u: { email: string }) => u.email.toLowerCase())
+        )
+      }
       return {
         group: groupRes.data,
         members: (membersRes.data || []) as GroupMember[],
-        invites: (invitesRes.data || []) as GroupInvite[],
+        invites,
+        registeredEmails,
       }
     },
     enabled: !!id,
@@ -41,6 +56,7 @@ export function GroupSettings() {
   const isCreator = data?.group?.created_by === user?.id
 
   const inviteMember = async () => {
+    if (!id || !user || inviting) return
     const email = emailInput.trim().toLowerCase()
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       setEmailError('Enter a valid email')
@@ -55,23 +71,34 @@ export function GroupSettings() {
     const alreadyInvited = data?.invites.some((inv) => inv.email.toLowerCase() === email)
     if (alreadyInvited) { setEmailError('An invitation is already pending for this email'); return }
 
-    const token = crypto.randomUUID()
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
-    const { error } = await supabase.from('group_invites').insert({
-      group_id: id,
-      invited_by: user!.id,
-      email,
-      token,
-      status: 'pending',
-      expires_at: expiresAt,
-    })
-    if (error) { setEmailError(error.message); return }
-    showToast(`Invitation created for ${email} — send the email or copy the link below`)
+    setInviting(true)
+    try {
+      const inviterName = profile?.full_name || user.email || 'Your friend'
+      const result = await createAndDispatchGroupInvite({
+        groupId: id,
+        groupName: data?.group?.name || 'this group',
+        invitedBy: user.id,
+        inviterName,
+        email,
+      })
 
-    setEmailInput('')
-    setEmailError('')
-    refetch()
-    qc.invalidateQueries({ queryKey: ['group', id] })
+      if (result.isRegisteredUser) {
+        showToast(`${result.userName || email} is on SplitWise — in-app notification sent!`)
+      } else if (result.emailSent) {
+        showToast(`Invitation email sent to ${email}!`)
+      } else {
+        showToast(`Invite created for ${email} — send the email or copy the link below`)
+      }
+
+      setEmailInput('')
+      setEmailError('')
+      refetch()
+      qc.invalidateQueries({ queryKey: ['group', id] })
+    } catch (err) {
+      setEmailError(err instanceof Error ? err.message : 'Failed to send invite')
+    } finally {
+      setInviting(false)
+    }
   }
 
   const removeMember = async (memberId: string, memberName: string) => {
@@ -164,7 +191,7 @@ export function GroupSettings() {
         <div className="card" style={{ marginBottom: 20 }}>
           <h2 className="title-sm" style={{ marginBottom: 4 }}>Invite a member</h2>
           <p className="body-sm text-muted" style={{ marginBottom: 16 }}>
-            Invited friends will see the invite in their SplitWise Dashboard & Notifications, or you can send them the email link below. They join once they accept.
+            Existing SplitWise users get an in-app notification directly. New users receive an email invitation to register and join the group.
           </p>
           <div style={{ display: 'flex', gap: 10 }}>
             <input
@@ -176,9 +203,9 @@ export function GroupSettings() {
               onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); inviteMember() } }}
               style={{ flex: 1 }}
             />
-            <button onClick={inviteMember} className="btn btn-secondary" style={{ flexShrink: 0 }}>
+            <button onClick={inviteMember} disabled={inviting} className="btn btn-secondary" style={{ flexShrink: 0 }}>
               <Plus size={16} />
-              Invite
+              {inviting ? 'Inviting…' : 'Invite'}
             </button>
           </div>
           {emailError && <p className="form-error" style={{ marginTop: 6 }}>{emailError}</p>}
@@ -188,51 +215,71 @@ export function GroupSettings() {
         {invites.length > 0 && (
           <div className="card" style={{ marginBottom: 20 }}>
             <h2 className="title-sm" style={{ marginBottom: 16 }}>Pending invites</h2>
-            {invites.map((inv) => (
-              <div key={inv.id} style={{
-                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                padding: '10px 0', borderBottom: '1px solid var(--color-hairline-soft)',
-              }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <Mail size={16} style={{ color: 'var(--color-muted)' }} />
-                  <div>
-                    <p style={{ fontSize: 14, color: 'var(--color-ink)' }}>{inv.email}</p>
-                    <p className="caption">Expires {formatDate(inv.expires_at)}</p>
+            {invites.map((inv) => {
+              const isRegistered = data?.registeredEmails?.has(inv.email.toLowerCase()) ?? false
+              const inviterName = profile?.full_name || user?.email || 'Your friend'
+              const inviteLink = `${window.location.origin}/invite/${inv.token}`
+              return (
+                <div key={inv.id} style={{
+                  display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                  padding: '10px 0', borderBottom: '1px solid var(--color-hairline-soft)',
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    {isRegistered ? (
+                      <Bell size={16} style={{ color: 'var(--color-primary)' }} />
+                    ) : (
+                      <Mail size={16} style={{ color: 'var(--color-muted)' }} />
+                    )}
+                    <div>
+                      <p style={{ fontSize: 14, color: 'var(--color-ink)' }}>{inv.email}</p>
+                      <p className="caption">
+                        {isRegistered ? 'In-app notification' : 'Email invite'} · Expires {formatDate(inv.expires_at)}
+                      </p>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    {!isRegistered && (
+                      <>
+                        <a
+                          href={buildInviteMailtoHref({
+                            email: inv.email,
+                            groupName: group?.name || 'our group',
+                            inviterName,
+                            link: inviteLink,
+                          })}
+                          className="btn btn-primary btn-sm"
+                          style={{ fontSize: 12, gap: 4, height: 28, textDecoration: 'none' }}
+                          title="Send invitation via email"
+                        >
+                          <Mail size={13} />
+                          Send Email
+                        </a>
+                        <button
+                          onClick={() => {
+                            navigator.clipboard.writeText(inviteLink)
+                            showToast('Invite link copied!')
+                          }}
+                          className="btn btn-ghost btn-sm"
+                          style={{ fontSize: 12, gap: 4, height: 28 }}
+                          title="Copy invite link"
+                        >
+                          <Copy size={13} />
+                          Copy Link
+                        </button>
+                      </>
+                    )}
+                    <button
+                      onClick={() => revokeInvite(inv.id, inv.email)}
+                      className="btn btn-ghost btn-sm"
+                      style={{ color: 'var(--color-error)' }}
+                      aria-label="Revoke invite"
+                    >
+                      <X size={14} />
+                    </button>
                   </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <a
-                    href={`mailto:${inv.email}?subject=${encodeURIComponent(`You're invited to join "${group?.name || 'our group'}" on SplitWise`)}&body=${encodeURIComponent(`Hi,\n\n${profile?.full_name || user?.email || 'Your friend'} invited you to join "${group?.name || 'a group'}" on SplitWise.\n\nClick here to accept and join:\n${window.location.origin}/invite/${inv.token}`)}`}
-                    className="btn btn-primary btn-sm"
-                    style={{ fontSize: 12, gap: 4, height: 28, textDecoration: 'none' }}
-                    title="Send invitation via email"
-                  >
-                    <Mail size={13} />
-                    Send Email
-                  </a>
-                  <button
-                    onClick={() => {
-                      navigator.clipboard.writeText(`${window.location.origin}/invite/${inv.token}`)
-                      showToast('Invite link copied!')
-                    }}
-                    className="btn btn-ghost btn-sm"
-                    style={{ fontSize: 12, gap: 4, height: 28 }}
-                    title="Copy invite link"
-                  >
-                    <Copy size={13} />
-                    Copy Link
-                  </button>
-                  <button
-                    onClick={() => revokeInvite(inv.id, inv.email)}
-                    className="btn btn-ghost btn-sm"
-                    style={{ color: 'var(--color-error)' }}
-                    aria-label="Revoke invite"
-                  >
-                    <X size={14} />
-                  </button>
-                </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         )}
 

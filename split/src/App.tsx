@@ -357,6 +357,7 @@ function AppShell({ children }: { children: React.ReactNode }) {
               .select('id', { count: 'exact', head: true })
               .ilike('email', user.email)
               .eq('status', 'pending')
+              .gt('expires_at', new Date().toISOString())
           : Promise.resolve({ count: 0 }),
       ])
       return (settlementsRes.count ?? 0) + (invitesRes.count ?? 0)

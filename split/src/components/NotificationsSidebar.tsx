@@ -132,7 +132,19 @@ export function NotificationsSidebar({
         },
         () => {
           qc.invalidateQueries({ queryKey: ['global-notifications', user.id] })
-          qc.invalidateQueries({ queryKey: ['global-notifications-count', user.id] })
+          qc.invalidateQueries({ queryKey: ['global-notifications-count'] })
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'group_invites',
+        },
+        () => {
+          qc.invalidateQueries({ queryKey: ['pending-group-invites'] })
+          qc.invalidateQueries({ queryKey: ['global-notifications-count'] })
         }
       )
       .subscribe()

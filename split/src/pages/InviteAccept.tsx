@@ -57,7 +57,30 @@ export function InviteAccept() {
         setStatus('invalid')
         return
       }
+      const groupData = data.groups as unknown as { name: string } | null
+      const resolvedGroupName = groupData?.name || 'this group'
+
       if (data.status !== 'pending') {
+        if (data.status === 'accepted' && user) {
+          const { data: existingMember } = await supabase
+            .from('group_members')
+            .select('id')
+            .eq('group_id', data.group_id)
+            .eq('user_id', user.id)
+            .maybeSingle()
+
+          if (existingMember) {
+            setGroupName(resolvedGroupName)
+            qc.invalidateQueries({ queryKey: ['sidebar-groups'] })
+            qc.invalidateQueries({ queryKey: ['dashboard'] })
+            qc.invalidateQueries({ queryKey: ['pending-group-invites'] })
+            qc.invalidateQueries({ queryKey: ['global-notifications-count'] })
+            setStatus('done')
+            setTimeout(() => navigate(`/groups/${data.group_id}`), 1500)
+            return
+          }
+        }
+
         setStatus('invalid')
         setErrorMsg(data.status === 'accepted' ? 'This invite has already been accepted.' : 'This invite has expired.')
         return
@@ -68,8 +91,7 @@ export function InviteAccept() {
         return
       }
 
-      const groupData = data.groups as unknown as { name: string } | null
-      setGroupName(groupData?.name || 'this group')
+      setGroupName(resolvedGroupName)
       setStatus('valid')
 
       if (!user) {

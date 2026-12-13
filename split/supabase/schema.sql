@@ -177,9 +177,14 @@ create policy "Users are viewable by authenticated users"
   on public.users for select
   using (auth.role() = 'authenticated');
 
+create policy "Users can insert their own profile"
+  on public.users for insert
+  with check (id = auth.uid());
+
 create policy "Users can update their own profile"
   on public.users for update
-  using (id = auth.uid());
+  using (id = auth.uid())
+  with check (id = auth.uid());
 
 -- 12b. Groups
 alter table public.groups enable row level security;

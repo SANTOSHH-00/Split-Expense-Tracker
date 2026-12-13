@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { supabase } from '../supabaseClient'
-import { Wallet, Eye, EyeOff } from 'lucide-react'
+import { Wallet, Eye, EyeOff, Users } from 'lucide-react'
 
 const schema = z.object({
   full_name: z.string().min(2, 'Name must be at least 2 characters').max(80, 'Name is too long'),
@@ -25,15 +25,32 @@ export function Signup() {
   const [showPw, setShowPw] = useState(false)
   const [serverError, setServerError] = useState('')
   const [success, setSuccess] = useState(false)
+  const [needsEmailConfirm, setNeedsEmailConfirm] = useState(false)
+  const [inviteGroupName, setInviteGroupName] = useState('')
 
-  const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<FormValues>({
+  const { register, handleSubmit, setValue, formState: { errors, isSubmitting } } = useForm<FormValues>({
     resolver: zodResolver(schema),
   })
+
+  useEffect(() => {
+    if (!inviteToken) return
+    supabase
+      .from('group_invites')
+      .select('email, status, expires_at, groups(name)')
+      .eq('token', inviteToken)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (!data || data.status !== 'pending' || new Date(data.expires_at) < new Date()) return
+        if (data.email) setValue('email', data.email)
+        const groupObj = data.groups as unknown as { name: string } | null
+        if (groupObj?.name) setInviteGroupName(groupObj.name)
+      })
+  }, [inviteToken, setValue])
 
   const onSubmit = async (values: FormValues) => {
     setServerError('')
     const redirectPath = inviteToken ? `/invite/${inviteToken}` : '/dashboard'
-    const { error } = await supabase.auth.signUp({
+    const { data, error } = await supabase.auth.signUp({
       email: values.email,
       password: values.password,
       options: {
@@ -46,7 +63,11 @@ export function Signup() {
       setServerError(error.message)
     } else {
       setSuccess(true)
-      setTimeout(() => navigate(inviteToken ? `/invite/${inviteToken}` : '/dashboard'), 2000)
+      if (data.session) {
+        setTimeout(() => navigate(inviteToken ? `/invite/${inviteToken}` : '/dashboard'), 1500)
+      } else {
+        setNeedsEmailConfirm(true)
+      }
     }
   }
 
@@ -74,11 +95,31 @@ export function Signup() {
           <p className="body-sm text-muted">Start splitting expenses with friends</p>
         </div>
 
+        {inviteGroupName && !success && (
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: 10,
+            padding: '12px 14px', borderRadius: 'var(--radius-md)',
+            background: 'var(--color-canvas-soft)', border: '1px solid var(--color-hairline)',
+            marginBottom: 16, fontSize: 13, color: 'var(--color-ink)',
+          }}>
+            <Users size={16} style={{ color: 'var(--color-primary)', flexShrink: 0 }} />
+            <span>
+              You&apos;ve been invited to join <strong>{inviteGroupName}</strong>. Register below to automatically become a member.
+            </span>
+          </div>
+        )}
+
         {success ? (
           <div className="card" style={{ padding: 28, textAlign: 'center' }}>
             <div style={{ fontSize: 36, marginBottom: 12 }}>🎉</div>
             <h2 className="title-md" style={{ marginBottom: 8 }}>Account created!</h2>
-            <p className="body-sm text-muted">Check your email to confirm your account. Redirecting…</p>
+            <p className="body-sm text-muted">
+              {needsEmailConfirm
+                ? `Check your email to confirm your account. Once confirmed, you'll automatically join ${inviteGroupName || 'your group'}.`
+                : inviteGroupName
+                  ? `Joining ${inviteGroupName}…`
+                  : 'Redirecting…'}
+            </p>
           </div>
         ) : (
           <div className="card" style={{ padding: '28px 28px' }}>

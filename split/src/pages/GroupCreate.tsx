@@ -6,22 +6,14 @@ import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { supabase } from '../supabaseClient'
 import { useAuth } from '../contexts/AuthContext'
-import { X, Plus, ArrowLeft, Mail, Copy, Check, ArrowRight, CheckCircle2 } from 'lucide-react'
+import { X, Plus, ArrowLeft, Mail, Copy, Check, ArrowRight, CheckCircle2, Bell } from 'lucide-react'
+import { createAndDispatchGroupInvite, buildInviteMailtoHref, type InviteDispatchResult } from '../utils/invites'
 
 const schema = z.object({
   name: z.string().min(2, 'Name must be at least 2 characters').max(80),
 })
 
 type FormValues = z.infer<typeof schema>
-
-function getInviteExpiryISO() {
-  return new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
-}
-
-interface CreatedInvite {
-  email: string
-  link: string
-}
 
 export function GroupCreate() {
   const { user, profile } = useAuth()
@@ -31,7 +23,7 @@ export function GroupCreate() {
   const [emailInput, setEmailInput] = useState('')
   const [emailError, setEmailError] = useState('')
   const [serverError, setServerError] = useState('')
-  const [createdGroup, setCreatedGroup] = useState<{ id: string; name: string; invites: CreatedInvite[] } | null>(null)
+  const [createdGroup, setCreatedGroup] = useState<{ id: string; name: string; invites: InviteDispatchResult[] } | null>(null)
   const [copiedEmail, setCopiedEmail] = useState<string | null>(null)
 
   const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<FormValues>({
@@ -86,27 +78,23 @@ export function GroupCreate() {
       return
     }
 
-    const createdInvites: CreatedInvite[] = []
+    const inviterName = profile?.full_name || user.email || 'Your friend'
+    const createdInvites: InviteDispatchResult[] = []
     for (const email of emails) {
-      const token = crypto.randomUUID()
-      const expiresAt = getInviteExpiryISO()
-      const { error: inviteErr } = await supabase.from('group_invites').insert({
-        group_id: group.id,
-        invited_by: user.id,
-        email,
-        token,
-        status: 'pending',
-        expires_at: expiresAt,
-      })
-
-      if (inviteErr) {
-        setServerError(`Group created, but failed to invite ${email}: ${inviteErr.message}`)
+      try {
+        const result = await createAndDispatchGroupInvite({
+          groupId: group.id,
+          groupName: group.name,
+          invitedBy: user.id,
+          inviterName,
+          email,
+        })
+        createdInvites.push(result)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unknown error'
+        setServerError(`Group created, but failed to invite ${email}: ${msg}`)
         return
       }
-      createdInvites.push({
-        email,
-        link: `${window.location.origin}/invite/${token}`,
-      })
     }
 
     qc.invalidateQueries({ queryKey: ['sidebar-groups'] })
@@ -119,16 +107,7 @@ export function GroupCreate() {
     }
   }
 
-  const buildMailtoHref = (inv: CreatedInvite, groupName: string) => {
-    const sender = profile?.full_name || user?.email || 'Your friend'
-    const subject = encodeURIComponent(`You're invited to join "${groupName}" on SplitWise`)
-    const body = encodeURIComponent(
-      `Hi,\n\n${sender} invited you to join the group "${groupName}" on SplitWise so you can track and split shared expenses together.\n\nClick the link below to accept and join:\n${inv.link}\n\n(If you already have an account, you can also accept this invite from your SplitWise Dashboard or Notifications.)`
-    )
-    return `mailto:${inv.email}?subject=${subject}&body=${body}`
-  }
-
-  const copyLink = async (inv: CreatedInvite) => {
+  const copyLink = async (inv: InviteDispatchResult) => {
     await navigator.clipboard.writeText(inv.link)
     setCopiedEmail(inv.email)
     setTimeout(() => setCopiedEmail(null), 2000)
@@ -150,52 +129,75 @@ export function GroupCreate() {
           <div className="card" style={{ marginBottom: 20 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
               <CheckCircle2 size={20} style={{ color: 'var(--color-success)' }} />
-              <h2 className="title-sm" style={{ margin: 0 }}>Invitations ready to send</h2>
+              <h2 className="title-sm" style={{ margin: 0 }}>Invitations processed</h2>
             </div>
             <p className="body-sm text-muted" style={{ marginBottom: 20 }}>
-              Registered friends will see this invite in their SplitWise Dashboard & Notifications. You can also send them the invite email or copy the link directly — they'll join as soon as they accept.
+              Registered SplitWise users receive an in-app notification directly. New users receive an email invitation to register and join the group.
             </p>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {createdGroup.invites.map((inv) => (
-                <div
-                  key={inv.email}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 12,
-                    flexWrap: 'wrap',
-                    padding: '12px 14px',
-                    borderRadius: 'var(--radius-md)',
-                    border: '1px solid var(--color-hairline)',
-                    background: 'var(--color-canvas-soft)',
-                  }}
-                >
-                  <div style={{ minWidth: 0, flex: '1 1 200px' }}>
-                    <p style={{ fontSize: 14, fontWeight: 600, color: 'var(--color-ink)', marginBottom: 2 }}>{inv.email}</p>
-                    <p className="caption mono truncate" style={{ fontSize: 11 }}>{inv.link}</p>
+              {createdGroup.invites.map((inv) => {
+                const inviterName = profile?.full_name || user?.email || 'Your friend'
+                return (
+                  <div
+                    key={inv.email}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 12,
+                      flexWrap: 'wrap',
+                      padding: '12px 14px',
+                      borderRadius: 'var(--radius-md)',
+                      border: '1px solid var(--color-hairline)',
+                      background: 'var(--color-canvas-soft)',
+                    }}
+                  >
+                    <div style={{ minWidth: 0, flex: '1 1 200px' }}>
+                      <p style={{ fontSize: 14, fontWeight: 600, color: 'var(--color-ink)', marginBottom: 2 }}>
+                        {inv.userName ? `${inv.userName} (${inv.email})` : inv.email}
+                      </p>
+                      {inv.isRegisteredUser ? (
+                        <p className="caption" style={{ display: 'flex', alignItems: 'center', gap: 5, color: 'var(--color-success)' }}>
+                          <Bell size={12} />
+                          SplitWise user — invited via in-app notification
+                        </p>
+                      ) : inv.emailSent ? (
+                        <p className="caption" style={{ display: 'flex', alignItems: 'center', gap: 5, color: 'var(--color-success)' }}>
+                          <Mail size={12} />
+                          Email invitation sent — they will join after registering
+                        </p>
+                      ) : (
+                        <p className="caption">
+                          Not registered yet — send the email invite or copy the link so they can register and join
+                        </p>
+                      )}
+                    </div>
+                    {!inv.isRegisteredUser && (
+                      <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          onClick={() => copyLink(inv)}
+                          className="btn btn-secondary btn-sm"
+                        >
+                          {copiedEmail === inv.email ? <Check size={14} /> : <Copy size={14} />}
+                          {copiedEmail === inv.email ? 'Copied' : 'Copy link'}
+                        </button>
+                        {!inv.emailSent && (
+                          <a
+                            href={buildInviteMailtoHref({ email: inv.email, groupName: createdGroup.name, inviterName, link: inv.link })}
+                            className="btn btn-primary btn-sm"
+                            style={{ textDecoration: 'none' }}
+                          >
+                            <Mail size={14} />
+                            Send email
+                          </a>
+                        )}
+                      </div>
+                    )}
                   </div>
-                  <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
-                    <button
-                      type="button"
-                      onClick={() => copyLink(inv)}
-                      className="btn btn-secondary btn-sm"
-                    >
-                      {copiedEmail === inv.email ? <Check size={14} /> : <Copy size={14} />}
-                      {copiedEmail === inv.email ? 'Copied' : 'Copy link'}
-                    </button>
-                    <a
-                      href={buildMailtoHref(inv, createdGroup.name)}
-                      className="btn btn-primary btn-sm"
-                      style={{ textDecoration: 'none' }}
-                    >
-                      <Mail size={14} />
-                      Send email
-                    </a>
-                  </div>
-                </div>
-              ))}
+                )
+              })}
             </div>
           </div>
 
@@ -248,7 +250,7 @@ export function GroupCreate() {
           <div className="card" style={{ marginBottom: 24 }}>
             <h2 className="title-sm" style={{ marginBottom: 4 }}>Invite members</h2>
             <p className="body-sm text-muted" style={{ marginBottom: 16 }}>
-              Invited friends will receive an invitation they can accept via email link or in-app notifications.
+              Existing SplitWise users receive an in-app notification. New users receive an email invitation to register and join.
             </p>
 
             <div style={{ display: 'flex', gap: 10, marginBottom: 12 }}>

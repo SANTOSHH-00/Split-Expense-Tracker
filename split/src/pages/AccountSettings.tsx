@@ -22,7 +22,7 @@ type ProfileValues = z.infer<typeof profileSchema>
 type PasswordValues = z.infer<typeof passwordSchema>
 
 export function AccountSettings() {
-  const { user, profile, signOut } = useAuth()
+  const { user, profile, signOut, refreshProfile } = useAuth()
   const qc = useQueryClient()
   const [toast, setToast] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
@@ -52,19 +52,29 @@ export function AccountSettings() {
       setErrorMsg('User session not found. Please sign in again.')
       return
     }
-    const { error } = await supabase
-      .from('users')
-      .upsert({
-        id: userId,
-        email: profile?.email || user?.email || '',
-        full_name: values.full_name,
-        upi_id: values.upi_id || null,
-      })
+    const trimmedUpi = values.upi_id?.trim() || null
+    const { error } = profile
+      ? await supabase
+          .from('users')
+          .update({
+            full_name: values.full_name.trim(),
+            upi_id: trimmedUpi,
+          })
+          .eq('id', userId)
+      : await supabase
+          .from('users')
+          .upsert({
+            id: userId,
+            email: user?.email || '',
+            full_name: values.full_name.trim(),
+            upi_id: trimmedUpi,
+          })
 
     if (error) {
       setErrorMsg(error.message)
       return
     }
+    await refreshProfile()
     qc.invalidateQueries()
     showToast('Profile updated')
   }

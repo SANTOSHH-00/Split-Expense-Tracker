@@ -165,7 +165,7 @@ async function fetchDashboardData(userId: string): Promise<DashboardBalance> {
     supabase.from('group_members').select('group_id').in('group_id', groupIds),
     supabase
       .from('expenses')
-      .select('id, group_id, paid_by, date, is_draft, expense_splits(user_id, owed_share)')
+      .select('id, group_id, paid_by, date, expense_splits(user_id, owed_share)')
       .in('group_id', groupIds)
       .is('deleted_at', null),
     supabase
@@ -174,6 +174,10 @@ async function fetchDashboardData(userId: string): Promise<DashboardBalance> {
       .in('group_id', groupIds)
       .eq('status', 'SETTLED'),
   ])
+
+  if (allExpensesRes.error) {
+    throw allExpensesRes.error
+  }
 
   const memberCountByGroup = new Map<string, number>()
   for (const row of allMembersRes.data || []) {
@@ -204,14 +208,16 @@ async function fetchDashboardData(userId: string): Promise<DashboardBalance> {
     for (const exp of expenses) {
       for (const split of exp.expense_splits || []) {
         if (split.user_id !== exp.paid_by) {
-          if (exp.paid_by === userId) net += split.owed_share
-          if (split.user_id === userId) net -= split.owed_share
+          const share = Number(split.owed_share) || 0
+          if (exp.paid_by === userId) net += share
+          if (split.user_id === userId) net -= share
         }
       }
     }
     for (const s of settlements) {
-      if (s.paid_by === userId) net += s.amount
-      if (s.paid_to === userId) net -= s.amount
+      const amt = Number(s.amount) || 0
+      if (s.paid_by === userId) net += amt
+      if (s.paid_to === userId) net -= amt
     }
 
     const activeDates = new Set<string>()
@@ -259,8 +265,9 @@ async function fetchDashboardData(userId: string): Promise<DashboardBalance> {
     let expOwe = 0
     for (const split of exp.expense_splits || []) {
       if (split.user_id !== exp.paid_by) {
-        if (exp.paid_by === userId) expOwed += split.owed_share
-        if (split.user_id === userId) expOwe += split.owed_share
+        const share = Number(split.owed_share) || 0
+        if (exp.paid_by === userId) expOwed += share
+        if (split.user_id === userId) expOwe += share
       }
     }
 
