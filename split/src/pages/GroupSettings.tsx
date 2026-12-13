@@ -9,7 +9,7 @@ import type { GroupMember, GroupInvite } from '../types'
 
 export function GroupSettings() {
   const { id } = useParams<{ id: string }>()
-  const { user } = useAuth()
+  const { user, profile } = useAuth()
   const navigate = useNavigate()
   const qc = useQueryClient()
   const [emailInput, setEmailInput] = useState('')
@@ -48,26 +48,25 @@ export function GroupSettings() {
     }
 
     // Check if already a member
-    const alreadyMember = data?.members.some((m) => (m.users as any)?.email === email)
+    const alreadyMember = data?.members.some((m) => m.users?.email?.toLowerCase() === email)
     if (alreadyMember) { setEmailError('Already a member'); return }
 
-    // Check if existing user
-    const { data: existingUser } = await supabase.from('users').select('id').eq('email', email).single()
+    // Check if already invited
+    const alreadyInvited = data?.invites.some((inv) => inv.email.toLowerCase() === email)
+    if (alreadyInvited) { setEmailError('An invitation is already pending for this email'); return }
 
-    if (existingUser) {
-      const { error } = await supabase.from('group_members').insert({ group_id: id, user_id: existingUser.id })
-      if (error) { setEmailError(error.message); return }
-      showToast(`${email} added to the group`)
-    } else {
-      const token = crypto.randomUUID()
-      const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
-      const { error } = await supabase.from('group_invites').insert({
-        group_id: id, invited_by: user!.id, email, token,
-        status: 'pending', expires_at: expiresAt,
-      })
-      if (error) { setEmailError(error.message); return }
-      showToast(`Invite sent to ${email}`)
-    }
+    const token = crypto.randomUUID()
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
+    const { error } = await supabase.from('group_invites').insert({
+      group_id: id,
+      invited_by: user!.id,
+      email,
+      token,
+      status: 'pending',
+      expires_at: expiresAt,
+    })
+    if (error) { setEmailError(error.message); return }
+    showToast(`Invitation created for ${email} — send the email or copy the link below`)
 
     setEmailInput('')
     setEmailError('')
@@ -93,6 +92,8 @@ export function GroupSettings() {
   const deleteGroup = async () => {
     if (!confirm('Delete this group? All expenses and settlements will be permanently removed.')) return
     await supabase.from('groups').delete().eq('id', id)
+    qc.invalidateQueries({ queryKey: ['sidebar-groups'] })
+    qc.invalidateQueries({ queryKey: ['dashboard'] })
     navigate('/dashboard')
   }
 
@@ -123,7 +124,7 @@ export function GroupSettings() {
           <h2 className="title-sm" style={{ marginBottom: 20 }}>Members ({members.length})</h2>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             {members.map((m) => {
-              const memberUser = m.users as any
+              const memberUser = m.users
               const isCurrentUser = m.user_id === user?.id
               const isGroupCreator = m.user_id === group?.created_by
 
@@ -145,7 +146,7 @@ export function GroupSettings() {
                   </div>
                   {isCreator && !isCurrentUser && (
                     <button
-                      onClick={() => removeMember(m.id, memberUser?.full_name)}
+                      onClick={() => removeMember(m.id, memberUser?.full_name || 'Member')}
                       className="btn btn-ghost btn-sm"
                       style={{ color: 'var(--color-error)' }}
                       aria-label={`Remove ${memberUser?.full_name}`}
@@ -163,7 +164,7 @@ export function GroupSettings() {
         <div className="card" style={{ marginBottom: 20 }}>
           <h2 className="title-sm" style={{ marginBottom: 4 }}>Invite a member</h2>
           <p className="body-sm text-muted" style={{ marginBottom: 16 }}>
-            Existing users are added immediately. Others receive an invite link.
+            Invited friends will see the invite in their SplitWise Dashboard & Notifications, or you can send them the email link below. They join once they accept.
           </p>
           <div style={{ display: 'flex', gap: 10 }}>
             <input
@@ -199,7 +200,16 @@ export function GroupSettings() {
                     <p className="caption">Expires {formatDate(inv.expires_at)}</p>
                   </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <a
+                    href={`mailto:${inv.email}?subject=${encodeURIComponent(`You're invited to join "${group?.name || 'our group'}" on SplitWise`)}&body=${encodeURIComponent(`Hi,\n\n${profile?.full_name || user?.email || 'Your friend'} invited you to join "${group?.name || 'a group'}" on SplitWise.\n\nClick here to accept and join:\n${window.location.origin}/invite/${inv.token}`)}`}
+                    className="btn btn-primary btn-sm"
+                    style={{ fontSize: 12, gap: 4, height: 28, textDecoration: 'none' }}
+                    title="Send invitation via email"
+                  >
+                    <Mail size={13} />
+                    Send Email
+                  </a>
                   <button
                     onClick={() => {
                       navigator.clipboard.writeText(`${window.location.origin}/invite/${inv.token}`)

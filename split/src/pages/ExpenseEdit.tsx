@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../supabaseClient'
@@ -6,24 +6,23 @@ import { useAuth } from '../contexts/AuthContext'
 import { formatCurrency, todayISO } from '../utils/formatters'
 import { ArrowLeft } from 'lucide-react'
 import { splitEqually, splitExact, splitByPercentage, splitByShares, validateExactSplit, validatePercentageSplit } from '../utils/splitting'
-import type { SplitMechanism, GroupMember } from '../types'
+import type { SplitMechanism, GroupMember, ExpenseSplit } from '../types'
+
+interface ExpenseWithSplits {
+  id: string
+  description: string
+  amount: number
+  paid_by: string | null
+  split_type: SplitMechanism
+  date: string
+  expense_splits: Pick<ExpenseSplit, 'user_id' | 'owed_share' | 'share_units'>[]
+}
 
 export function ExpenseEdit() {
   const { id: groupId, eid } = useParams<{ id: string; eid: string }>()
-  const { user } = useAuth()
   const navigate = useNavigate()
-  const qc = useQueryClient()
-  const [serverError, setServerError] = useState('')
-  const [splitError, setSplitError] = useState('')
-  const [splitType, setSplitType] = useState<SplitMechanism>('equal')
-  const [description, setDescription] = useState('')
-  const [amount, setAmount] = useState(0)
-  const [paidBy, setPaidBy] = useState('')
-  const [date, setDate] = useState(todayISO())
-  const [participants, setParticipants] = useState<{ userId: string; name: string; included: boolean; value: number }[]>([])
-  const [isSubmitting, setIsSubmitting] = useState(false)
 
-  const { data: members = [] } = useQuery({
+  const { data: members = [], isLoading: membersLoading } = useQuery({
     queryKey: ['group-members', groupId],
     queryFn: async () => {
       const { data } = await supabase.from('group_members').select('*, users(id, email, full_name)').eq('group_id', groupId!)
@@ -32,38 +31,92 @@ export function ExpenseEdit() {
     enabled: !!groupId,
   })
 
-  const { data: expense } = useQuery({
+  const { data: expense, isLoading: expenseLoading } = useQuery({
     queryKey: ['expense', eid],
     queryFn: async () => {
       const { data } = await supabase.from('expenses')
-        .select('*, expense_splits(user_id, owed_share, share_units)')
-        .eq('id', eid!).single()
-      return data
+        .select('id, description, amount, paid_by, split_type, date, expense_splits(user_id, owed_share, share_units)')
+        .eq('id', eid!)
+        .single()
+      return data as ExpenseWithSplits | null
     },
     enabled: !!eid,
   })
 
-  // Populate form from existing expense
-  useEffect(() => {
-    if (!expense || members.length === 0) return
-    setDescription(expense.description)
-    setAmount(expense.amount)
-    setPaidBy(expense.paid_by)
-    setDate(expense.date)
-    setSplitType(expense.split_type)
+  if (membersLoading || expenseLoading || !expense || members.length === 0) {
+    return (
+      <div className="detail-layout">
+        <div className="page-header">
+          <div className="page-header-inner">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <button onClick={() => navigate(-1)} className="btn btn-ghost btn-sm" aria-label="Back"><ArrowLeft size={16} /></button>
+              <h1 className="display-lg">Edit expense</h1>
+            </div>
+          </div>
+        </div>
+        <div className="page-body">
+          <div className="card"><div className="skeleton" style={{ height: 220 }} /></div>
+        </div>
+      </div>
+    )
+  }
 
+  return (
+    <ExpenseEditForm
+      key={`${expense.id}-${members.length}`}
+      expense={expense}
+      members={members}
+      groupId={groupId!}
+      eid={eid!}
+    />
+  )
+}
+
+function ExpenseEditForm({
+  expense,
+  members,
+  groupId,
+  eid,
+}: {
+  expense: ExpenseWithSplits
+  members: GroupMember[]
+  groupId: string
+  eid: string
+}) {
+  const { user } = useAuth()
+  const navigate = useNavigate()
+  const qc = useQueryClient()
+  const [serverError, setServerError] = useState('')
+  const [splitError, setSplitError] = useState('')
+  const [splitType, setSplitType] = useState<SplitMechanism>(expense.split_type || 'equal')
+  const [description, setDescription] = useState(expense.description || '')
+  const [amount, setAmount] = useState(expense.amount || 0)
+  const [paidBy, setPaidBy] = useState(expense.paid_by || members[0]?.user_id || '')
+  const [date, setDate] = useState(expense.date || todayISO())
+  const [isSubmitting, setIsSubmitting] = useState(false)
+
+  const [participants, setParticipants] = useState(() => {
     const splits = expense.expense_splits || []
-    setParticipants(members.map((m) => {
-      const u = m.users as any
-      const split = splits.find((s: any) => s.user_id === m.user_id)
+    return members.map((m) => {
+      const split = splits.find((s) => s.user_id === m.user_id)
+      let initialValue = 0
+      if (split) {
+        if (expense.split_type === 'shares') {
+          initialValue = split.share_units || 1
+        } else if (expense.split_type === 'percentage') {
+          initialValue = expense.amount > 0 ? Math.round(((split.owed_share / expense.amount) * 100) * 100) / 100 : 0
+        } else {
+          initialValue = split.owed_share || 0
+        }
+      }
       return {
         userId: m.user_id,
-        name: u?.full_name || 'Unknown',
+        name: m.users?.full_name || 'Unknown',
         included: !!split,
-        value: expense.split_type === 'shares' ? (split?.share_units || 1) : (split?.owed_share || 0),
+        value: initialValue,
       }
-    }))
-  }, [expense, members.length])
+    })
+  })
 
   const included = participants.filter((p) => p.included)
 
@@ -72,36 +125,62 @@ export function ExpenseEdit() {
     setIsSubmitting(true)
     setServerError('')
 
-    // Validate
-    if (included.length === 0) { setSplitError('Select at least one participant'); setIsSubmitting(false); return }
+    if (!description.trim()) {
+      setServerError('Description is required')
+      setIsSubmitting(false)
+      return
+    }
+    if (amount <= 0) {
+      setServerError('Amount must be greater than 0')
+      setIsSubmitting(false)
+      return
+    }
+    if (included.length === 0) {
+      setSplitError('Select at least one participant')
+      setIsSubmitting(false)
+      return
+    }
     if (splitType === 'exact' && !validateExactSplit(included.map(p => p.value), amount)) {
-      setSplitError(`Shares must sum to ${formatCurrency(amount)}`); setIsSubmitting(false); return
+      setSplitError(`Shares must sum to ${formatCurrency(amount)}`)
+      setIsSubmitting(false)
+      return
     }
     if (splitType === 'percentage' && !validatePercentageSplit(included.map(p => p.value))) {
-      setSplitError('Percentages must sum to 100%'); setIsSubmitting(false); return
+      setSplitError('Percentages must sum to 100%')
+      setIsSubmitting(false)
+      return
     }
     setSplitError('')
 
-    let splits: { userId: string; owedShare: number; shareUnits?: number }[] = []
+    let splits: { userId: string; owedShare: number; shareUnits?: number }[]
     if (splitType === 'equal') splits = splitEqually(amount, included.map(p => p.userId), paidBy)
     else if (splitType === 'exact') splits = splitExact(included.map(p => ({ userId: p.userId, amount: p.value })))
     else if (splitType === 'percentage') splits = splitByPercentage(amount, included.map(p => ({ userId: p.userId, percentage: p.value })), paidBy)
     else splits = splitByShares(amount, included.map(p => ({ userId: p.userId, units: p.value })), paidBy)
 
     const { error } = await supabase.from('expenses').update({
-      description, amount, paid_by: paidBy, split_type: splitType, date, updated_at: new Date().toISOString()
-    }).eq('id', eid!)
+      description: description.trim(),
+      amount,
+      paid_by: paidBy,
+      split_type: splitType,
+      date,
+      updated_at: new Date().toISOString(),
+    }).eq('id', eid)
 
-    if (error) { setServerError(error.message); setIsSubmitting(false); return }
+    if (error) {
+      setServerError(error.message)
+      setIsSubmitting(false)
+      return
+    }
 
-    // Upsert splits
-    await supabase.from('expense_splits').delete().eq('expense_id', eid!)
+    await supabase.from('expense_splits').delete().eq('expense_id', eid)
     await supabase.from('expense_splits').insert(
-      splits.map(s => ({ expense_id: eid!, user_id: s.userId, owed_share: s.owedShare, share_units: s.shareUnits ?? null }))
+      splits.map(s => ({ expense_id: eid, user_id: s.userId, owed_share: s.owedShare, share_units: s.shareUnits ?? null }))
     )
 
     qc.invalidateQueries({ queryKey: ['expense', eid] })
     qc.invalidateQueries({ queryKey: ['group', groupId] })
+    qc.invalidateQueries({ queryKey: ['dashboard'] })
     navigate(`/groups/${groupId}/expenses/${eid}`)
     setIsSubmitting(false)
   }
@@ -136,7 +215,9 @@ export function ExpenseEdit() {
           <div>
             <label className="form-label">Paid by</label>
             <select className="input" value={paidBy} onChange={e => setPaidBy(e.target.value)}>
-              {members.map(m => { const u = m.users as any; return <option key={m.user_id} value={m.user_id}>{u?.full_name}</option> })}
+              {members.map(m => (
+                <option key={m.user_id} value={m.user_id}>{m.users?.full_name || 'Unknown'}</option>
+              ))}
             </select>
           </div>
         </div>
@@ -148,7 +229,7 @@ export function ExpenseEdit() {
               <button key={t} type="button" onClick={() => setSplitType(t)} style={{
                 padding: '10px 8px', borderRadius: 'var(--radius-md)',
                 border: splitType === t ? '2px solid var(--color-primary)' : '1px solid var(--color-hairline)',
-                background: splitType === t ? 'rgba(245,78,0,0.04)' : 'var(--color-surface-card)',
+                background: splitType === t ? 'var(--color-canvas-soft-2)' : 'var(--color-surface-card)',
                 cursor: 'pointer', fontSize: 13, fontWeight: 500, color: splitType === t ? 'var(--color-primary)' : 'var(--color-ink)',
               }}>
                 {t === 'equal' ? '÷ Equal' : t === 'exact' ? '₹ Exact' : t === 'percentage' ? '% Percent' : '⊛ Shares'}
@@ -167,7 +248,7 @@ export function ExpenseEdit() {
                 {splitType !== 'equal' && p.included && (
                   <input type="number" min="0" step={splitType === 'shares' ? '1' : '0.01'} value={p.value}
                     onChange={e => setParticipants(prev => prev.map(pp => pp.userId === p.userId ? { ...pp, value: +e.target.value } : pp))}
-                    style={{ width: 80, padding: '6px 10px', borderRadius: 6, border: '1px solid var(--color-hairline)', fontSize: 14, textAlign: 'right', fontFamily: 'var(--font-mono)' }} />
+                    style={{ width: 80, padding: '6px 10px', borderRadius: 6, border: '1px solid var(--color-hairline)', fontSize: 14, textAlign: 'right', fontFamily: 'var(--font-mono)', background: 'var(--color-input-bg)', color: 'var(--color-ink)' }} />
                 )}
                 {splitType === 'equal' && p.included && amount > 0 && (
                   <span className="caption mono">{formatCurrency(amount / included.length)}</span>

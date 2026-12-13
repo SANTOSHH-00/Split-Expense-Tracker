@@ -44,7 +44,7 @@ export const parseCSV = async (
         const parsedRows = processRows(results.data, groupMembers, defaultCurrency);
         resolve(parsedRows);
       },
-      error: (error: any) => {
+      error: (error: Error) => {
         reject(error);
       }
     });
@@ -114,10 +114,10 @@ const processRows = (
     }
 
     // 3. Missing Payer
-    let paid_by = (row.paid_by || '').trim();
+    let paid_by: string | null = (row.paid_by || '').trim();
     if (!paid_by && !ignored) {
       issues.push({ type: 'error', field: 'paid_by', message: 'Missing payer. Please select one.' });
-      paid_by = null as any;
+      paid_by = null;
     }
 
     // 2. Name Inconsistencies & 9. Unrecognized Members
@@ -178,8 +178,8 @@ const processRows = (
 
 
     // 7. Ambiguous/Mixed Dates
-    let dateStr = (row.date || '').trim();
-    let parsedDate = '';
+    const dateStr = (row.date || '').trim();
+    let parsedDate: string;
 
     // Try formats
     const formatsToTry = ['yyyy-MM-dd', 'dd/MM/yyyy', 'MM/dd/yyyy', 'MMM d'];

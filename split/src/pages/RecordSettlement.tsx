@@ -111,7 +111,7 @@ export function RecordSettlement() {
   const currentStatus: SettlementStatus = existingSettlement?.status || 'PENDING'
 
   const receiverMember = members.find(m => m.user_id === paidTo)
-  const receiverUser   = receiverMember?.users as any
+  const receiverUser   = receiverMember?.users
   const receiverUpi    = receiverUser?.upi_id
   const receiverName   = receiverUser?.full_name || 'Receiver'
 
@@ -218,8 +218,8 @@ export function RecordSettlement() {
         `Payment marked as awaiting confirmation. ${receiverName} will confirm once the money is received.`,
         'success'
       )
-    } catch (err: any) {
-      showToast(err.message || 'Something went wrong', 'error')
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Something went wrong', 'error')
     } finally {
       setIsSubmitting(false)
     }
@@ -318,14 +318,14 @@ export function RecordSettlement() {
               <label className="form-label" htmlFor="settle-from">Paid by (you)</label>
               <select id="settle-from" className="input" value={paidBy} onChange={e => setPaidBy(e.target.value)}>
                 <option value="">Select person</option>
-                {members.map(m => { const u = m.users as any; return <option key={m.user_id} value={m.user_id}>{u?.full_name}</option> })}
+                {members.map(m => <option key={m.user_id} value={m.user_id}>{m.users?.full_name}</option>)}
               </select>
             </div>
             <div style={{ marginBottom: 14 }}>
               <label className="form-label" htmlFor="settle-to">Paid to (receiver)</label>
               <select id="settle-to" className="input" value={paidTo} onChange={e => setPaidTo(e.target.value)}>
                 <option value="">Select person</option>
-                {members.filter(m => m.user_id !== paidBy).map(m => { const u = m.users as any; return <option key={m.user_id} value={m.user_id}>{u?.full_name}</option> })}
+                {members.filter(m => m.user_id !== paidBy).map(m => <option key={m.user_id} value={m.user_id}>{m.users?.full_name}</option>)}
               </select>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 14 }}>

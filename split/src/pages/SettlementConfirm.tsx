@@ -87,7 +87,7 @@ export function SettlementConfirm() {
       return data
     },
     enabled: !!sid,
-    placeholderData: (prev: any) => prev, // keep previous data while refetching
+    placeholderData: (prev) => prev, // keep previous data while refetching
   })
 
   if (isLoading) {
@@ -135,8 +135,8 @@ export function SettlementConfirm() {
     )
   }
 
-  const payer   = (settlement.payer   ?? {}) as any
-  const payee   = (settlement.payee   ?? {}) as any
+  const payer   = (settlement.payer   ?? {}) as { id?: string; full_name?: string }
+  const payee   = (settlement.payee   ?? {}) as { id?: string; full_name?: string }
   const status  = (settlement.status  ?? 'PENDING') as SettlementStatus
   const isReceiver = user?.id === settlement.paid_to
   const isPayer    = user?.id === settlement.paid_by

@@ -5,8 +5,9 @@ import { supabase } from '../supabaseClient'
 import { useAuth } from '../contexts/AuthContext'
 import { formatCurrency, getInitials, getBalanceClass } from '../utils/formatters'
 import { computeNetBalances, simplifyDebts } from '../utils/simplification'
-import { Plus, Settings, ArrowLeft, ArrowRight, Users, Clock, History } from 'lucide-react'
-import type { Expense, GroupMember, Settlement } from '../types'
+import { Plus, Settings, ArrowLeft, ArrowRight, Users, Clock, History, Download, Search, X } from 'lucide-react'
+import type { Expense, GroupMember, Settlement, SimplifiedTransaction } from '../types'
+import type { NetBalance } from '../utils/simplification'
 
 async function fetchGroupData(groupId: string) {
   const [groupRes, membersRes, expensesRes, settlementsRes] = await Promise.all([
@@ -56,23 +57,53 @@ export function GroupDetail() {
   const settlements = data?.settlements || []
 
   // Compute balances
-  const memberList = members.map((m) => ({ id: m.user_id, name: (m.users as any)?.full_name || 'Unknown' }))
+  const memberList = members.map((m) => ({ id: m.user_id, name: m.users?.full_name || 'Unknown' }))
   const netBalances = computeNetBalances(
     memberList,
-    expenses.filter(e => !e.is_draft).map((e) => ({
-      paid_by: e.paid_by as string, // Cast since paid_by is now optional but definitely present for non-drafts
-      splits: (e.splits || []).map((s: any) => ({ user_id: s.user_id, owed_share: s.owed_share })),
+    expenses.filter(e => !e.is_draft && e.paid_by).map((e) => ({
+      paid_by: e.paid_by as string,
+      splits: (e.splits || []).map((s) => ({ user_id: s.user_id, owed_share: s.owed_share })),
     })),
     settlements
-      .filter((s: any) => s.status === 'SETTLED')
-      .map((s: any) => ({ paid_by: s.paid_by, paid_to: s.paid_to, amount: s.amount }))
+      .filter((s) => s.status === 'SETTLED')
+      .map((s) => ({ paid_by: s.paid_by, paid_to: s.paid_to, amount: s.amount }))
   )
   const simplified = simplifyDebts(netBalances)
 
   // Pending confirmations where current user is receiver
   const pendingForMe = settlements.filter(
-    (s: any) => s.paid_to === user?.id && s.status === 'AWAITING_CONFIRMATION'
+    (s) => s.paid_to === user?.id && s.status === 'AWAITING_CONFIRMATION'
   )
+
+  const handleExportCSV = () => {
+    if (!expenses.length) return
+    const memberMap = new Map(members.map((m) => [m.user_id, m.users?.full_name || m.users?.email || m.user_id]))
+    const header = ['date', 'description', 'paid_by', 'amount', 'currency', 'split_type', 'split_with']
+    const rows = expenses.map((e) => {
+      const payerName = e.paid_by ? (e.payer?.full_name || memberMap.get(e.paid_by) || '') : ''
+      const splitNames = (e.splits || [])
+        .map((s) => memberMap.get(s.user_id) || s.user_id)
+        .join(';')
+      const escape = (val: string) => `"${String(val).replace(/"/g, '""')}"`
+      return [
+        escape(e.date),
+        escape(e.description),
+        escape(payerName),
+        e.amount.toFixed(2),
+        escape(e.currency || 'INR'),
+        escape(e.split_type || 'equal'),
+        escape(splitNames),
+      ].join(',')
+    })
+    const csv = [header.join(','), ...rows].join('\n')
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${(group?.name || 'group').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-expenses.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
 
   if (isLoading) {
     return (
@@ -103,11 +134,17 @@ export function GroupDetail() {
               <h1 className="display-lg">{group.name}</h1>
             </div>
           </div>
-          <div style={{ display: 'flex', gap: 10 }}>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
             <Link to={`/groups/${id}/settings`} className="btn btn-secondary btn-sm" id="group-settings-btn">
               <Settings size={14} />
               Settings
             </Link>
+            {expenses.length > 0 && (
+              <button onClick={handleExportCSV} className="btn btn-secondary btn-sm" id="export-csv-btn" title="Export expenses to CSV">
+                <Download size={14} />
+                Export CSV
+              </button>
+            )}
             <Link to={`/groups/${id}/import`} className="btn btn-secondary btn-sm" id="import-csv-btn">
               Import CSV
             </Link>
@@ -172,6 +209,8 @@ function ExpensesTab({
   userId: string
   groupCreatedAt: string
 }) {
+  const [searchQuery, setSearchQuery] = useState('')
+
   if (!expenses.length) {
     return (
       <div className="card">
@@ -188,6 +227,17 @@ function ExpensesTab({
     )
   }
 
+  const normalizedQuery = searchQuery.trim().toLowerCase()
+  const filteredExpenses = normalizedQuery
+    ? expenses.filter((e) => {
+        const descMatch = e.description.toLowerCase().includes(normalizedQuery)
+        const payerMatch = (e.payer?.full_name || '').toLowerCase().includes(normalizedQuery)
+        return descMatch || payerMatch
+      })
+    : expenses
+
+  const totalGroupSpend = filteredExpenses.reduce((sum, e) => sum + e.amount, 0)
+
   // Calculate calendar days difference (day_number starts at 1)
   const getDayNumber = (expenseDate: string) => {
     const start = new Date(groupCreatedAt.split('T')[0])
@@ -197,40 +247,60 @@ function ExpensesTab({
     return Math.max(1, diffDays + 1)
   }
 
-  // Group expenses by Day Number ascending
-  let maxDay = 1
-  expenses.forEach((e) => {
-    const day = getDayNumber(e.date)
-    if (day > maxDay) maxDay = day
-  })
-
-  const start = new Date(groupCreatedAt.split('T')[0])
   const grouped: Record<number, { date: string; list: Expense[] }> = {}
-
-  for (let d = 1; d <= maxDay; d++) {
-    const dDate = new Date(start.getTime() + (d - 1) * 24 * 60 * 60 * 1000)
-    grouped[d] = { date: dDate.toISOString().split('T')[0], list: [] }
-  }
-
-  expenses.forEach((e) => {
+  filteredExpenses.forEach((e) => {
     const day = getDayNumber(e.date)
-    if (grouped[day]) {
-      grouped[day].list.push(e)
+    if (!grouped[day]) {
+      grouped[day] = { date: e.date, list: [] }
     }
-    if (day > 1 && grouped[day - 1]) {
-      if (!grouped[day - 1].list.some(ex => ex.id === e.id)) {
-        grouped[day - 1].list.push(e)
-      }
-    }
+    grouped[day].list.push(e)
   })
 
   const sortedDays = Object.keys(grouped)
     .map(Number)
-    .sort((a, b) => a - b)
+    .sort((a, b) => b - a)
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
-      {sortedDays.map((dayNum) => {
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      {/* Search & Summary Bar */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+        <div style={{ position: 'relative', flex: '1 1 240px', maxWidth: 360 }}>
+          <Search size={15} style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: 'var(--color-muted)' }} />
+          <input
+            type="text"
+            className="input"
+            placeholder="Search expenses or payer…"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            style={{ paddingLeft: 36, paddingRight: searchQuery ? 32 : 12, height: 38, fontSize: 13 }}
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="Clear search"
+              style={{
+                position: 'absolute', right: 10, top: '50%', transform: 'translateY(-50%)',
+                background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-muted)', display: 'flex',
+              }}
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+        <div className="caption" style={{ fontSize: 13 }}>
+          {filteredExpenses.length} {filteredExpenses.length === 1 ? 'expense' : 'expenses'} · Total{' '}
+          <span className="mono" style={{ fontWeight: 600, color: 'var(--color-ink)' }}>
+            {formatCurrency(totalGroupSpend)}
+          </span>
+        </div>
+      </div>
+
+      {filteredExpenses.length === 0 ? (
+        <div className="card" style={{ padding: '32px 24px', textAlign: 'center' }}>
+          <p className="body-sm text-muted">No expenses match "{searchQuery}".</p>
+        </div>
+      ) : sortedDays.map((dayNum) => {
         const { date, list } = grouped[dayNum]
         const formattedDate = new Date(date).toLocaleDateString('en-IN', {
           day: 'numeric',
@@ -256,7 +326,7 @@ function ExpensesTab({
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               {list.map((expense) => {
-                const myShare = (expense.splits || []).find((s: any) => s.user_id === userId)
+                const myShare = (expense.splits || []).find((s) => s.user_id === userId)
                 const iAmPayer = expense.paid_by === userId
 
                 return (
@@ -275,7 +345,7 @@ function ExpensesTab({
                             )}
                           </div>
                           <p className="caption">
-                            {expense.is_draft ? 'Payer unknown' : `Paid by ${(expense.payer as any)?.full_name || '…'}`}
+                            {expense.is_draft ? 'Payer unknown' : `Paid by ${expense.payer?.full_name || '…'}`}
                           </p>
                         </div>
                         <div style={{ textAlign: 'right', flexShrink: 0 }}>
@@ -286,7 +356,7 @@ function ExpensesTab({
                             <span style={{ fontSize: 12, color: 'var(--color-success)' }}>you paid</span>
                           ) : myShare ? (
                             <span style={{ fontSize: 12, color: 'var(--color-error)' }}>
-                              you owe {formatCurrency((myShare as any).owed_share)}
+                              you owe {formatCurrency(myShare.owed_share)}
                             </span>
                           ) : null}
                         </div>
@@ -306,8 +376,16 @@ function ExpensesTab({
 
 function BalancesTab({
   netBalances, simplified, simplifyMode, setSimplifyMode, groupId, userId, pendingForMe
-}: any) {
-  const myBalance = netBalances.find((b: any) => b.userId === userId)
+}: {
+  netBalances: NetBalance[]
+  simplified: SimplifiedTransaction[]
+  simplifyMode: boolean
+  setSimplifyMode: (val: boolean) => void
+  groupId: string
+  userId: string
+  pendingForMe: Settlement[]
+}) {
+  const myBalance = netBalances.find((b) => b.userId === userId)
 
   return (
     <div>
@@ -328,8 +406,8 @@ function BalancesTab({
       {/* ── Pending confirmations banner ── */}
       {pendingForMe && pendingForMe.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 20 }}>
-          {pendingForMe.map((s: any) => {
-            const payerName = (s.payer as any)?.full_name || 'Someone'
+          {pendingForMe.map((s) => {
+            const payerName = s.payer?.full_name || 'Someone'
             return (
               <div key={s.id} className="notification-banner" role="alert">
                 <div className="notification-banner-icon">💸</div>
@@ -397,7 +475,7 @@ function BalancesTab({
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {simplified.map((tx: any, i: number) => (
+            {simplified.map((tx, i: number) => (
               <div key={i} className="card" style={{ padding: '14px 20px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -432,7 +510,7 @@ function BalancesTab({
         )
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {netBalances.filter((b: any) => Math.abs(b.balance) > 0.005).map((b: any) => (
+          {netBalances.filter((b) => Math.abs(b.balance) > 0.005).map((b) => (
             <div key={b.userId} className="card" style={{ padding: '14px 20px' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -445,7 +523,7 @@ function BalancesTab({
               </div>
             </div>
           ))}
-          {netBalances.every((b: any) => Math.abs(b.balance) <= 0.005) && (
+          {netBalances.every((b) => Math.abs(b.balance) <= 0.005) && (
             <div className="card">
               <div className="empty-state" style={{ padding: 40 }}>
                 <div style={{ fontSize: 32, marginBottom: 8 }}>✅</div>

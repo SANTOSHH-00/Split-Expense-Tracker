@@ -163,7 +163,7 @@ export function ImportCSV() {
           if (row.split_details) {
              const parts = row.split_details.split(';');
              let totalShares = 0;
-             let shareMap: Record<string, number> = {};
+             const shareMap: Record<string, number> = {};
              
              parts.forEach(part => {
                // match e.g. "Aisha 30%", "Rohan 700", "Priya 2"
@@ -214,9 +214,9 @@ export function ImportCSV() {
       }
 
       setImportSuccess(true);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      alert("Error during import: " + err.message);
+      alert("Error during import: " + (err instanceof Error ? err.message : 'Unknown error'));
     } finally {
       setIsImporting(false);
     }

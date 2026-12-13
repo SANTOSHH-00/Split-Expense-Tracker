@@ -1,10 +1,10 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { supabase } from '../supabaseClient'
-import { Wallet, Eye, EyeOff, FlaskConical } from 'lucide-react'
+import { Wallet, Eye, EyeOff } from 'lucide-react'
 
 const schema = z.object({
   email: z.string().email('Enter a valid email'),
@@ -13,33 +13,31 @@ const schema = z.object({
 
 type FormValues = z.infer<typeof schema>
 
-const TEST_EMAIL = 'haswanthgoud@gmail.com'
-const TEST_PASSWORD = 'Haswanth@123'
-
 export function Login() {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const inviteToken = searchParams.get('invite')
   const [showPw, setShowPw] = useState(false)
   const [serverError, setServerError] = useState('')
 
-  const { register, handleSubmit, setValue, formState: { errors, isSubmitting } } = useForm<FormValues>({
+  const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<FormValues>({
     resolver: zodResolver(schema),
   })
 
-  const fillTestCredentials = () => {
-    setValue('email', TEST_EMAIL, { shouldValidate: true })
-    setValue('password', TEST_PASSWORD, { shouldValidate: true })
-  }
-
   const onSubmit = async (values: FormValues) => {
     setServerError('')
-    const { error } = await supabase.auth.signInWithPassword({
-      email: values.email,
-      password: values.password,
-    })
-    if (error) {
-      setServerError(error.message)
-    } else {
-      navigate('/dashboard')
+    try {
+      const { error } = await supabase.auth.signInWithPassword({
+        email: values.email,
+        password: values.password,
+      })
+      if (error) {
+        setServerError(error.message)
+      } else {
+        navigate(inviteToken ? `/invite/${inviteToken}` : '/dashboard')
+      }
+    } catch (err: unknown) {
+      setServerError(err instanceof Error ? err.message : 'Unable to sign in. Please try again.')
     }
   }
 
@@ -61,10 +59,10 @@ export function Login() {
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             margin: '0 auto 16px',
           }}>
-            <Wallet size={22} color="#fff" />
+            <Wallet size={22} color="var(--color-on-primary)" />
           </div>
           <h1 className="display-lg" style={{ marginBottom: 6 }}>Welcome back</h1>
-          <p className="body-sm text-muted">Sign in to your SplitApp account</p>
+          <p className="body-sm text-muted">Sign in to your SplitWise account</p>
         </div>
 
         {/* Form Card */}
@@ -143,56 +141,10 @@ export function Login() {
 
         <p className="body-sm text-muted" style={{ textAlign: 'center', marginTop: 20 }}>
           Don't have an account?{' '}
-          <Link to="/signup" style={{ color: 'var(--color-ink)', fontWeight: 500, textDecoration: 'none' }}>
+          <Link to={inviteToken ? `/signup?invite=${inviteToken}` : '/signup'} style={{ color: 'var(--color-ink)', fontWeight: 500, textDecoration: 'none' }}>
             Sign up
           </Link>
         </p>
-
-        {/* Test Credentials */}
-        <div style={{
-          marginTop: 20,
-          padding: '14px 16px',
-          borderRadius: 'var(--radius-md)',
-          background: 'var(--color-surface)',
-          border: '1px dashed var(--color-border)',
-          fontSize: 13,
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8, color: 'var(--color-muted)' }}>
-            <FlaskConical size={14} />
-            <span style={{ fontWeight: 600, letterSpacing: '0.02em' }}>TEST CREDENTIALS</span>
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, color: 'var(--color-ink)', fontFamily: 'monospace' }}>
-            <span>📧 {TEST_EMAIL}</span>
-            <span>🔑 {TEST_PASSWORD}</span>
-          </div>
-          <button
-            type="button"
-            onClick={fillTestCredentials}
-            style={{
-              marginTop: 10,
-              width: '100%',
-              padding: '7px 0',
-              borderRadius: 'var(--radius-sm)',
-              border: '1px solid var(--color-primary)',
-              background: 'transparent',
-              color: 'var(--color-primary)',
-              fontWeight: 600,
-              fontSize: 13,
-              cursor: 'pointer',
-              transition: 'background 0.15s, color 0.15s',
-            }}
-            onMouseEnter={e => {
-              (e.currentTarget as HTMLButtonElement).style.background = 'var(--color-primary)'
-              ;(e.currentTarget as HTMLButtonElement).style.color = '#fff'
-            }}
-            onMouseLeave={e => {
-              (e.currentTarget as HTMLButtonElement).style.background = 'transparent'
-              ;(e.currentTarget as HTMLButtonElement).style.color = 'var(--color-primary)'
-            }}
-          >
-            Use test credentials
-          </button>
-        </div>
       </div>
     </div>
   )

@@ -319,7 +319,7 @@ create policy "Invites can be updated by inviter or invitee"
   on public.group_invites for update
   using (
     invited_by = auth.uid() or
-    email = (select email from public.users where id = auth.uid())
+    lower(email) = lower((select email from public.users where id = auth.uid()))
   );
 
 -- ── 13. REALTIME ─────────────────────────────────────────────────────────────
@@ -353,3 +353,10 @@ create index if not exists idx_settlements_paid_to on public.settlements(paid_to
 create index if not exists idx_settlements_status on public.settlements(status);
 create index if not exists idx_group_invites_token on public.group_invites(token);
 create index if not exists idx_group_invites_email on public.group_invites(email);
+
+-- ── 15. API ROLE GRANTS ──────────────────────────────────────────────────────
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on all tables in schema public to authenticated;
+grant select on public.group_invites, public.groups to anon;
+grant usage, select on all sequences in schema public to authenticated;
+alter default privileges in schema public grant select, insert, update, delete on tables to authenticated;

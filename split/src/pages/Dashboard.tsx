@@ -4,46 +4,54 @@ import { useQuery } from '@tanstack/react-query'
 import { supabase } from '../supabaseClient'
 import { useAuth } from '../contexts/AuthContext'
 import { formatCurrency, getBalanceClass, formatDate } from '../utils/formatters'
-import { Plus, Users, TrendingUp, TrendingDown, ArrowRight, Calendar as CalendarIcon } from 'lucide-react'
+import { Plus, Users, TrendingUp, TrendingDown, ArrowRight, Calendar as CalendarIcon, Search, X } from 'lucide-react'
 import type { Group } from '../types'
+import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, ReferenceLine } from 'recharts'
+
+interface ChartPoint {
+  name: string
+  Owed: number
+  Owe: number
+}
+
 interface DashboardBalance {
   totalOwed: number
   totalOwing: number
   groups: (Group & { my_balance: number; member_count: number; active_dates: string[] })[]
+  monthlyChart: ChartPoint[]
+  thisMonthChart: ChartPoint[]
 }
 
-import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, ReferenceLine } from 'recharts'
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
-const CustomTick = (props: any) => {
-  const { x, y, payload } = props
-  const isOct = payload.value === 'Oct'
-  if (isOct) {
+function CustomTick(props: { x?: number; y?: number; payload?: { value: string }; highlightLabel?: string }) {
+  const { x = 0, y = 0, payload, highlightLabel } = props
+  const val = payload?.value || ''
+  const isHighlighted = highlightLabel && val === highlightLabel
+  if (isHighlighted) {
     return (
       <g transform={`translate(${x},${y})`}>
         <rect x={-22} y={3} width={44} height={20} rx={4} fill="var(--color-primary)" />
-        <text x={0} y={16} textAnchor="middle" fill="var(--color-on-primary)" fontSize={11} fontWeight={600}>{payload.value}</text>
+        <text x={0} y={16} textAnchor="middle" fill="var(--color-on-primary)" fontSize={11} fontWeight={600}>{val}</text>
       </g>
     )
   }
   return (
-    <text x={x} y={y + 16} textAnchor="middle" fill="var(--color-muted)" fontSize={11}>{payload.value}</text>
+    <text x={x} y={y + 16} textAnchor="middle" fill="var(--color-muted)" fontSize={11}>{val}</text>
   )
 }
 
-function ExpensesChart() {
-  const chartData = [
-    { name: 'May', Owed: 3800, Owe: 1800 },
-    { name: 'Jun', Owed: 5200, Owe: 1200 },
-    { name: 'Jul', Owed: 4600, Owe: 2400 },
-    { name: 'Aug', Owed: 6100, Owe: 2100 },
-    { name: 'Sep', Owed: 5800, Owe: 3100 },
-    { name: 'Oct', Owed: 8416.40, Owe: 1692.65 },
-    { name: 'Nov', Owed: 7800, Owe: 1800 },
-  ]
+function ExpensesChart({ monthlyChart, thisMonthChart }: { monthlyChart: ChartPoint[]; thisMonthChart: ChartPoint[] }) {
+  const [range, setRange] = useState<'6m' | '1m'>('6m')
+  const chartData = range === '6m' ? monthlyChart : thisMonthChart
+  const currentMonthLabel = MONTH_SHORT[new Date().getMonth()]
+  const highlightLabel = range === '6m' ? currentMonthLabel : chartData[chartData.length - 1]?.name
+
+  const hasAnyData = chartData.some((d) => d.Owed > 0 || d.Owe > 0)
 
   return (
     <div className="card" style={{ padding: '24px', marginBottom: '30px' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', gap: 12, flexWrap: 'wrap' }}>
         <div>
           <h3 className="title-sm" style={{ fontSize: 16, fontWeight: 600, margin: 0 }}>Expenses Overview</h3>
           <div style={{ display: 'flex', gap: '12px', marginTop: '6px' }}>
@@ -57,117 +65,151 @@ function ExpensesChart() {
             </span>
           </div>
         </div>
-        <select className="input" style={{ width: 'auto', height: '32px', fontSize: '13px', padding: '0 30px 0 12px', borderRadius: 'var(--radius-sm)' }}>
-          <option>This Month</option>
-          <option>Last 6 Months</option>
+        <select
+          className="input"
+          value={range}
+          onChange={(e) => setRange(e.target.value as '6m' | '1m')}
+          aria-label="Chart timeframe"
+          style={{ width: 'auto', height: '32px', fontSize: '13px', padding: '0 30px 0 12px', borderRadius: 'var(--radius-sm)' }}
+        >
+          <option value="6m">Last 6 Months</option>
+          <option value="1m">This Month</option>
         </select>
       </div>
 
-      <div style={{ width: '100%', height: 220 }}>
-        <ResponsiveContainer width="100%" height="100%">
-          <AreaChart data={chartData} margin={{ top: 10, right: 0, left: -20, bottom: 5 }}>
-            <defs>
-              <linearGradient id="colorOwed" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%" stopColor="var(--color-success)" stopOpacity={0.18}/>
-                <stop offset="95%" stopColor="var(--color-success)" stopOpacity={0}/>
-              </linearGradient>
-              <linearGradient id="colorOwe" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%" stopColor="var(--color-error)" stopOpacity={0.15}/>
-                <stop offset="95%" stopColor="var(--color-error)" stopOpacity={0}/>
-              </linearGradient>
-            </defs>
-            <XAxis 
-              dataKey="name" 
-              axisLine={false} 
-              tickLine={false} 
-              tick={<CustomTick />} 
-            />
-            <YAxis 
-              axisLine={false} 
-              tickLine={false} 
-              tick={{ fill: 'var(--color-muted)', fontSize: 11 }}
-            />
-            <Tooltip 
-              contentStyle={{ 
-                background: 'var(--color-canvas)', 
-                border: '1px solid var(--color-hairline)', 
-                borderRadius: 'var(--radius-sm)', 
-                boxShadow: '0px 4px 12px rgba(0,0,0,0.08)',
-                color: 'var(--color-ink)'
-              }} 
-            />
-            <ReferenceLine x="Oct" stroke="var(--color-hairline)" strokeWidth={1} />
-            <Area 
-              type="monotone" 
-              dataKey="Owed" 
-              stroke="var(--color-success)" 
-              strokeWidth={2} 
-              fillOpacity={1} 
-              fill="url(#colorOwed)" 
-              dot={{ stroke: 'var(--color-success)', strokeWidth: 2, r: 4, fill: 'var(--color-canvas)' }}
-              activeDot={{ r: 6, strokeWidth: 0, fill: 'var(--color-success)' }}
-            />
-            <Area 
-              type="monotone" 
-              dataKey="Owe" 
-              stroke="var(--color-error)" 
-              strokeWidth={2} 
-              fillOpacity={1} 
-              fill="url(#colorOwe)" 
-              dot={{ stroke: 'var(--color-error)', strokeWidth: 2, r: 4, fill: 'var(--color-canvas)' }}
-              activeDot={{ r: 6, strokeWidth: 0, fill: 'var(--color-error)' }}
-            />
-          </AreaChart>
-        </ResponsiveContainer>
-      </div>
+      {!hasAnyData ? (
+        <div style={{ height: 220, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--color-muted)', fontSize: 13 }}>
+          No expense activity recorded in this period yet.
+        </div>
+      ) : (
+        <div style={{ width: '100%', height: 220 }}>
+          <ResponsiveContainer width="100%" height="100%">
+            <AreaChart data={chartData} margin={{ top: 10, right: 8, left: -16, bottom: 5 }}>
+              <defs>
+                <linearGradient id="colorOwed" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="var(--color-success)" stopOpacity={0.18} />
+                  <stop offset="95%" stopColor="var(--color-success)" stopOpacity={0} />
+                </linearGradient>
+                <linearGradient id="colorOwe" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="var(--color-error)" stopOpacity={0.15} />
+                  <stop offset="95%" stopColor="var(--color-error)" stopOpacity={0} />
+                </linearGradient>
+              </defs>
+              <XAxis
+                dataKey="name"
+                axisLine={false}
+                tickLine={false}
+                tick={<CustomTick highlightLabel={highlightLabel} />}
+              />
+              <YAxis
+                axisLine={false}
+                tickLine={false}
+                tick={{ fill: 'var(--color-muted)', fontSize: 11 }}
+              />
+              <Tooltip
+                formatter={(value) => formatCurrency(Number(value) || 0)}
+                contentStyle={{
+                  background: 'var(--color-canvas)',
+                  border: '1px solid var(--color-hairline)',
+                  borderRadius: 'var(--radius-sm)',
+                  boxShadow: '0px 4px 12px rgba(0,0,0,0.08)',
+                  color: 'var(--color-ink)',
+                }}
+              />
+              {highlightLabel && <ReferenceLine x={highlightLabel} stroke="var(--color-hairline)" strokeWidth={1} />}
+              <Area
+                type="monotone"
+                dataKey="Owed"
+                stroke="var(--color-success)"
+                strokeWidth={2}
+                fillOpacity={1}
+                fill="url(#colorOwed)"
+                dot={{ stroke: 'var(--color-success)', strokeWidth: 2, r: 4, fill: 'var(--color-canvas)' }}
+                activeDot={{ r: 6, strokeWidth: 0, fill: 'var(--color-success)' }}
+              />
+              <Area
+                type="monotone"
+                dataKey="Owe"
+                stroke="var(--color-error)"
+                strokeWidth={2}
+                fillOpacity={1}
+                fill="url(#colorOwe)"
+                dot={{ stroke: 'var(--color-error)', strokeWidth: 2, r: 4, fill: 'var(--color-canvas)' }}
+                activeDot={{ r: 6, strokeWidth: 0, fill: 'var(--color-error)' }}
+              />
+            </AreaChart>
+          </ResponsiveContainer>
+        </div>
+      )}
     </div>
   )
 }
 
 async function fetchDashboardData(userId: string): Promise<DashboardBalance> {
-  // Fetch user's groups with members
   const { data: memberRows } = await supabase
     .from('group_members')
     .select('group_id, groups(id, name, group_type, created_by, created_at, updated_at)')
     .eq('user_id', userId)
 
   if (!memberRows || memberRows.length === 0) {
-    return { totalOwed: 0, totalOwing: 0, groups: [] }
+    return { totalOwed: 0, totalOwing: 0, groups: [], monthlyChart: [], thisMonthChart: [] }
   }
 
-  const groupsRaw = memberRows.map((r) => (r.groups as any) as Group | null).filter(Boolean) as Group[]
+  const groupsRaw = memberRows
+    .map((r) => r.groups as unknown as Group | null)
+    .filter((g): g is Group => g !== null)
 
-  // For each group compute user's net balance
-  const groupsWithBalance = await Promise.all(groupsRaw.map(async (g) => {
-    // Get member count
-    const { count: memberCount } = await supabase
-      .from('group_members')
-      .select('*', { count: 'exact', head: true })
-      .eq('group_id', g.id)
+  const groupIds = groupsRaw.map((g) => g.id)
 
-    // Get expenses and splits
-    const { data: expenses } = await supabase
+  const [allMembersRes, allExpensesRes, allSettlementsRes] = await Promise.all([
+    supabase.from('group_members').select('group_id').in('group_id', groupIds),
+    supabase
       .from('expenses')
-      .select('id, paid_by, date, expense_splits(user_id, owed_share)')
-      .eq('group_id', g.id)
-      .is('deleted_at', null)
-
-    const { data: settlements } = await supabase
+      .select('id, group_id, paid_by, date, is_draft, expense_splits(user_id, owed_share)')
+      .in('group_id', groupIds)
+      .is('deleted_at', null),
+    supabase
       .from('settlements')
-      .select('paid_by, paid_to, amount')
-      .eq('group_id', g.id)
-      .eq('status', 'SETTLED')
+      .select('group_id, paid_by, paid_to, amount')
+      .in('group_id', groupIds)
+      .eq('status', 'SETTLED'),
+  ])
+
+  const memberCountByGroup = new Map<string, number>()
+  for (const row of allMembersRes.data || []) {
+    memberCountByGroup.set(row.group_id, (memberCountByGroup.get(row.group_id) || 0) + 1)
+  }
+
+  const allExpenses = (allExpensesRes.data || []) as Array<{
+    id: string
+    group_id: string
+    paid_by: string | null
+    date: string
+    is_draft?: boolean
+    expense_splits?: Array<{ user_id: string; owed_share: number }>
+  }>
+
+  const allSettlements = (allSettlementsRes.data || []) as Array<{
+    group_id: string
+    paid_by: string
+    paid_to: string
+    amount: number
+  }>
+
+  const groupsWithBalance = groupsRaw.map((g) => {
+    const expenses = allExpenses.filter((e) => e.group_id === g.id && !e.is_draft)
+    const settlements = allSettlements.filter((s) => s.group_id === g.id)
 
     let net = 0
-    for (const exp of expenses || []) {
-      for (const split of (exp.expense_splits || []) as { user_id: string; owed_share: number }[]) {
+    for (const exp of expenses) {
+      for (const split of exp.expense_splits || []) {
         if (split.user_id !== exp.paid_by) {
           if (exp.paid_by === userId) net += split.owed_share
           if (split.user_id === userId) net -= split.owed_share
         }
       }
     }
-    for (const s of settlements || []) {
+    for (const s of settlements) {
       if (s.paid_by === userId) net += s.amount
       if (s.paid_to === userId) net -= s.amount
     }
@@ -175,7 +217,7 @@ async function fetchDashboardData(userId: string): Promise<DashboardBalance> {
     const activeDates = new Set<string>()
     const gd = new Date(g.created_at)
     activeDates.add(`${gd.getFullYear()}-${String(gd.getMonth() + 1).padStart(2, '0')}-${String(gd.getDate()).padStart(2, '0')}`)
-    for (const exp of expenses || []) {
+    for (const exp of expenses) {
       if (exp.date) {
         const ed = new Date(exp.date)
         activeDates.add(`${ed.getFullYear()}-${String(ed.getMonth() + 1).padStart(2, '0')}-${String(ed.getDate()).padStart(2, '0')}`)
@@ -185,10 +227,55 @@ async function fetchDashboardData(userId: string): Promise<DashboardBalance> {
     return {
       ...g,
       my_balance: Math.round(net * 100) / 100,
-      member_count: memberCount || 0,
-      active_dates: Array.from(activeDates)
+      member_count: memberCountByGroup.get(g.id) || 0,
+      active_dates: Array.from(activeDates),
     }
-  }))
+  })
+
+  // Build real 6-month chart data
+  const now = new Date()
+  const monthlyBuckets: { key: string; name: string; Owed: number; Owe: number }[] = []
+  for (let i = 5; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1)
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+    monthlyBuckets.push({ key, name: MONTH_SHORT[d.getMonth()], Owed: 0, Owe: 0 })
+  }
+
+  // Build this-month weekly buckets (W1-W4/W5)
+  const thisMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+  const weekBuckets: ChartPoint[] = [
+    { name: 'Wk 1', Owed: 0, Owe: 0 },
+    { name: 'Wk 2', Owed: 0, Owe: 0 },
+    { name: 'Wk 3', Owed: 0, Owe: 0 },
+    { name: 'Wk 4', Owed: 0, Owe: 0 },
+  ]
+
+  for (const exp of allExpenses) {
+    if (exp.is_draft || !exp.date) continue
+    const monthKey = exp.date.slice(0, 7)
+    const bucket = monthlyBuckets.find((b) => b.key === monthKey)
+
+    let expOwed = 0
+    let expOwe = 0
+    for (const split of exp.expense_splits || []) {
+      if (split.user_id !== exp.paid_by) {
+        if (exp.paid_by === userId) expOwed += split.owed_share
+        if (split.user_id === userId) expOwe += split.owed_share
+      }
+    }
+
+    if (bucket) {
+      bucket.Owed = Math.round((bucket.Owed + expOwed) * 100) / 100
+      bucket.Owe = Math.round((bucket.Owe + expOwe) * 100) / 100
+    }
+
+    if (monthKey === thisMonthKey) {
+      const dayOfMonth = parseInt(exp.date.slice(8, 10), 10) || 1
+      const weekIdx = Math.min(3, Math.floor((dayOfMonth - 1) / 7))
+      weekBuckets[weekIdx].Owed = Math.round((weekBuckets[weekIdx].Owed + expOwed) * 100) / 100
+      weekBuckets[weekIdx].Owe = Math.round((weekBuckets[weekIdx].Owe + expOwe) * 100) / 100
+    }
+  }
 
   const totalOwed = groupsWithBalance.filter(g => g.my_balance > 0).reduce((s, g) => s + g.my_balance, 0)
   const totalOwing = groupsWithBalance.filter(g => g.my_balance < 0).reduce((s, g) => s + Math.abs(g.my_balance), 0)
@@ -197,6 +284,8 @@ async function fetchDashboardData(userId: string): Promise<DashboardBalance> {
     totalOwed: Math.round(totalOwed * 100) / 100,
     totalOwing: Math.round(totalOwing * 100) / 100,
     groups: groupsWithBalance,
+    monthlyChart: monthlyBuckets.map(({ name, Owed, Owe }) => ({ name, Owed, Owe })),
+    thisMonthChart: weekBuckets,
   }
 }
 
@@ -433,6 +522,7 @@ export function Dashboard() {
   const { user, profile } = useAuth()
   const [searchParams] = useSearchParams()
   const searchDate = searchParams.get('date')
+  const [groupQuery, setGroupQuery] = useState('')
 
   const { data, isLoading } = useQuery({
     queryKey: ['dashboard', user?.id],
@@ -494,15 +584,44 @@ export function Dashboard() {
         <div className="dashboard-grid">
           {/* Left Column: Chart */}
           <div className="dashboard-chart">
-            <ExpensesChart />
+            <ExpensesChart
+              monthlyChart={data?.monthlyChart || []}
+              thisMonthChart={data?.thisMonthChart || []}
+            />
           </div>
 
           {/* Left Column: Groups */}
           <div className="dashboard-groups">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
-              <h2 className="title-md">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, gap: 12, flexWrap: 'wrap' }}>
+              <h2 className="title-md" style={{ margin: 0 }}>
                 {searchDate ? `Active groups on ${searchDate}` : 'Your groups'}
               </h2>
+              {data && data.groups.length > 0 && (
+                <div style={{ position: 'relative', width: 200 }}>
+                  <Search size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--color-muted)' }} />
+                  <input
+                    type="text"
+                    className="input"
+                    placeholder="Filter groups…"
+                    value={groupQuery}
+                    onChange={(e) => setGroupQuery(e.target.value)}
+                    style={{ paddingLeft: 30, paddingRight: groupQuery ? 26 : 10, height: 32, fontSize: 12 }}
+                  />
+                  {groupQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setGroupQuery('')}
+                      aria-label="Clear group filter"
+                      style={{
+                        position: 'absolute', right: 8, top: '50%', transform: 'translateY(-50%)',
+                        background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-muted)', display: 'flex',
+                      }}
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             {isLoading ? (
@@ -527,15 +646,20 @@ export function Dashboard() {
                 </div>
               </div>
             ) : (() => {
-              // Optionally filter dashboard list too if date is selected
-              const dashboardFilteredGroups = searchDate
+              const dateFiltered = searchDate
                 ? data.groups.filter((g) => g.active_dates.includes(searchDate))
                 : data.groups
+              const q = groupQuery.trim().toLowerCase()
+              const dashboardFilteredGroups = q
+                ? dateFiltered.filter((g) => g.name.toLowerCase().includes(q))
+                : dateFiltered
 
               if (dashboardFilteredGroups.length === 0) {
                 return (
                   <div className="card" style={{ padding: '24px', textAlign: 'center' }}>
-                    <p style={{ color: 'var(--color-muted)', fontSize: 14 }}>No active groups on this date.</p>
+                    <p style={{ color: 'var(--color-muted)', fontSize: 14 }}>
+                      {q ? `No groups match "${groupQuery}".` : 'No active groups on this date.'}
+                    </p>
                   </div>
                 )
               }

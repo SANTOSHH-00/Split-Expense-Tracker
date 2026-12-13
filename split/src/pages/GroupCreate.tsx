@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { supabase } from '../supabaseClient'
 import { useAuth } from '../contexts/AuthContext'
-import { X, Plus, ArrowLeft } from 'lucide-react'
+import { X, Plus, ArrowLeft, Mail, Copy, Check, ArrowRight, CheckCircle2 } from 'lucide-react'
 
 const schema = z.object({
   name: z.string().min(2, 'Name must be at least 2 characters').max(80),
@@ -13,13 +14,25 @@ const schema = z.object({
 
 type FormValues = z.infer<typeof schema>
 
+function getInviteExpiryISO() {
+  return new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
+}
+
+interface CreatedInvite {
+  email: string
+  link: string
+}
+
 export function GroupCreate() {
-  const { user } = useAuth()
+  const { user, profile } = useAuth()
   const navigate = useNavigate()
+  const qc = useQueryClient()
   const [emails, setEmails] = useState<string[]>([])
   const [emailInput, setEmailInput] = useState('')
   const [emailError, setEmailError] = useState('')
   const [serverError, setServerError] = useState('')
+  const [createdGroup, setCreatedGroup] = useState<{ id: string; name: string; invites: CreatedInvite[] } | null>(null)
+  const [copiedEmail, setCopiedEmail] = useState<string | null>(null)
 
   const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<FormValues>({
     resolver: zodResolver(schema),
@@ -30,6 +43,10 @@ export function GroupCreate() {
     if (!e) return
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) {
       setEmailError('Enter a valid email address')
+      return
+    }
+    if (e === user?.email?.toLowerCase()) {
+      setEmailError('You are automatically added as the group creator')
       return
     }
     if (emails.includes(e)) {
@@ -49,10 +66,9 @@ export function GroupCreate() {
     if (!user) return
     setServerError('')
 
-    // Create group (group_type defaults to 'other' in the database)
     const { data: group, error: groupErr } = await supabase
       .from('groups')
-      .insert({ name: values.name, created_by: user.id })
+      .insert({ name: values.name.trim(), created_by: user.id })
       .select()
       .single()
 
@@ -61,36 +77,139 @@ export function GroupCreate() {
       return
     }
 
-    // Add creator as member
-    await supabase.from('group_members').insert({ group_id: group.id, user_id: user.id })
+    const { error: memberErr } = await supabase
+      .from('group_members')
+      .insert({ group_id: group.id, user_id: user.id })
 
-    // For each email: check if existing user, else create invite
-    for (const email of emails) {
-      const { data: existingUser } = await supabase
-        .from('users')
-        .select('id')
-        .eq('email', email)
-        .single()
-
-      if (existingUser) {
-        await supabase.from('group_members').insert({ group_id: group.id, user_id: existingUser.id })
-      } else {
-        const token = crypto.randomUUID()
-        const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString()
-        await supabase.from('group_invites').insert({
-          group_id: group.id,
-          invited_by: user.id,
-          email,
-          token,
-          status: 'pending',
-          expires_at: expiresAt,
-        })
-        // In production, send invite email via Edge Function / email provider
-        console.log(`Invite link: ${window.location.origin}/invite/${token}`)
-      }
+    if (memberErr) {
+      setServerError(memberErr.message)
+      return
     }
 
-    navigate(`/groups/${group.id}`)
+    const createdInvites: CreatedInvite[] = []
+    for (const email of emails) {
+      const token = crypto.randomUUID()
+      const expiresAt = getInviteExpiryISO()
+      const { error: inviteErr } = await supabase.from('group_invites').insert({
+        group_id: group.id,
+        invited_by: user.id,
+        email,
+        token,
+        status: 'pending',
+        expires_at: expiresAt,
+      })
+
+      if (inviteErr) {
+        setServerError(`Group created, but failed to invite ${email}: ${inviteErr.message}`)
+        return
+      }
+      createdInvites.push({
+        email,
+        link: `${window.location.origin}/invite/${token}`,
+      })
+    }
+
+    qc.invalidateQueries({ queryKey: ['sidebar-groups'] })
+    qc.invalidateQueries({ queryKey: ['dashboard'] })
+
+    if (createdInvites.length > 0) {
+      setCreatedGroup({ id: group.id, name: group.name, invites: createdInvites })
+    } else {
+      navigate(`/groups/${group.id}`)
+    }
+  }
+
+  const buildMailtoHref = (inv: CreatedInvite, groupName: string) => {
+    const sender = profile?.full_name || user?.email || 'Your friend'
+    const subject = encodeURIComponent(`You're invited to join "${groupName}" on SplitWise`)
+    const body = encodeURIComponent(
+      `Hi,\n\n${sender} invited you to join the group "${groupName}" on SplitWise so you can track and split shared expenses together.\n\nClick the link below to accept and join:\n${inv.link}\n\n(If you already have an account, you can also accept this invite from your SplitWise Dashboard or Notifications.)`
+    )
+    return `mailto:${inv.email}?subject=${subject}&body=${body}`
+  }
+
+  const copyLink = async (inv: CreatedInvite) => {
+    await navigator.clipboard.writeText(inv.link)
+    setCopiedEmail(inv.email)
+    setTimeout(() => setCopiedEmail(null), 2000)
+  }
+
+  if (createdGroup) {
+    return (
+      <div className="detail-layout">
+        <div className="page-header">
+          <div className="page-header-inner">
+            <div>
+              <p className="caption" style={{ marginBottom: 2 }}>Group created</p>
+              <h1 className="display-lg">{createdGroup.name}</h1>
+            </div>
+          </div>
+        </div>
+
+        <div className="page-body">
+          <div className="card" style={{ marginBottom: 20 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+              <CheckCircle2 size={20} style={{ color: 'var(--color-success)' }} />
+              <h2 className="title-sm" style={{ margin: 0 }}>Invitations ready to send</h2>
+            </div>
+            <p className="body-sm text-muted" style={{ marginBottom: 20 }}>
+              Registered friends will see this invite in their SplitWise Dashboard & Notifications. You can also send them the invite email or copy the link directly — they'll join as soon as they accept.
+            </p>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {createdGroup.invites.map((inv) => (
+                <div
+                  key={inv.email}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    flexWrap: 'wrap',
+                    padding: '12px 14px',
+                    borderRadius: 'var(--radius-md)',
+                    border: '1px solid var(--color-hairline)',
+                    background: 'var(--color-canvas-soft)',
+                  }}
+                >
+                  <div style={{ minWidth: 0, flex: '1 1 200px' }}>
+                    <p style={{ fontSize: 14, fontWeight: 600, color: 'var(--color-ink)', marginBottom: 2 }}>{inv.email}</p>
+                    <p className="caption mono truncate" style={{ fontSize: 11 }}>{inv.link}</p>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      onClick={() => copyLink(inv)}
+                      className="btn btn-secondary btn-sm"
+                    >
+                      {copiedEmail === inv.email ? <Check size={14} /> : <Copy size={14} />}
+                      {copiedEmail === inv.email ? 'Copied' : 'Copy link'}
+                    </button>
+                    <a
+                      href={buildMailtoHref(inv, createdGroup.name)}
+                      className="btn btn-primary btn-sm"
+                      style={{ textDecoration: 'none' }}
+                    >
+                      <Mail size={14} />
+                      Send email
+                    </a>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => navigate(`/groups/${createdGroup.id}`)}
+            className="btn btn-primary"
+          >
+            Go to group
+            <ArrowRight size={16} />
+          </button>
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -111,7 +230,6 @@ export function GroupCreate() {
 
       <div className="page-body">
         <form onSubmit={handleSubmit(onSubmit)} noValidate>
-          {/* Group name */}
           <div className="card" style={{ marginBottom: 20 }}>
             <h2 className="title-sm" style={{ marginBottom: 20 }}>Group details</h2>
             <div style={{ marginBottom: 0 }}>
@@ -127,11 +245,10 @@ export function GroupCreate() {
             </div>
           </div>
 
-          {/* Invite members */}
           <div className="card" style={{ marginBottom: 24 }}>
             <h2 className="title-sm" style={{ marginBottom: 4 }}>Invite members</h2>
             <p className="body-sm text-muted" style={{ marginBottom: 16 }}>
-              Existing users will be added immediately. Others will receive an invite link.
+              Invited friends will receive an invitation they can accept via email link or in-app notifications.
             </p>
 
             <div style={{ display: 'flex', gap: 10, marginBottom: 12 }}>

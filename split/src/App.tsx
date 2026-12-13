@@ -1,5 +1,5 @@
 
-import { useState } from 'react'
+import React, { useState } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, NavLink, useSearchParams } from 'react-router-dom'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { supabase } from './supabaseClient'
@@ -10,6 +10,7 @@ import { ProtectedRoute } from './components/ProtectedRoute'
 import { NotificationsSidebar, NotificationBell } from './components/NotificationsSidebar'
 import { Login } from './pages/Login'
 import { Signup } from './pages/Signup'
+import { ForgotPassword } from './pages/ForgotPassword'
 import { Dashboard } from './pages/Dashboard'
 import { GroupCreate } from './pages/GroupCreate'
 import { GroupDetail } from './pages/GroupDetail'
@@ -103,7 +104,9 @@ function Sidebar({ onCollapse }: { onCollapse: () => void }) {
         .from('group_members')
         .select('groups(id, name, created_at)')
         .eq('user_id', profile.id)
-      return (data || []).map((r: any) => r.groups).filter(Boolean) as { id: string; name: string; created_at: string }[]
+      return (data || [])
+        .map((r) => r.groups as unknown as { id: string; name: string; created_at: string } | null)
+        .filter((g): g is { id: string; name: string; created_at: string } => g !== null)
     },
     enabled: !!profile?.id,
   })
@@ -141,7 +144,7 @@ function Sidebar({ onCollapse }: { onCollapse: () => void }) {
             }}>
               <Wallet size={16} color="var(--color-on-primary)" />
             </div>
-            <span style={{ fontWeight: 600, fontSize: 16, color: 'var(--color-ink)', letterSpacing: '-0.5px' }}>SplitEasy</span>
+            <span style={{ fontWeight: 600, fontSize: 16, color: 'var(--color-ink)', letterSpacing: '-0.5px' }}>SplitWise</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <ThemeToggle />
@@ -301,7 +304,7 @@ function Sidebar({ onCollapse }: { onCollapse: () => void }) {
             </div>
             <div style={{ minWidth: 0 }}>
               <p className="body-sm text-ink truncate" style={{ fontWeight: 600, fontSize: 13, marginBottom: 1 }}>{profile?.full_name || '…'}</p>
-              <p className="caption truncate" style={{ fontSize: 11 }}>Go</p>
+              <p className="caption truncate" style={{ fontSize: 11 }}>{profile?.email || ''}</p>
             </div>
           </div>
           <ChevronRight size={14} style={{ color: 'var(--color-muted)', transform: menuOpen ? 'rotate(-90deg)' : 'none', transition: 'transform 120ms' }} />
@@ -338,20 +341,28 @@ function AppShell({ children }: { children: React.ReactNode }) {
   const [notifOpen, setNotifOpen] = useState(false)
   const { user } = useAuth()
 
-  // Fetch notification count for the badge
+  // Fetch notification count for the badge (settlements + pending group invites)
   const { data: pendingCount = 0 } = useQuery({
-    queryKey: ['global-notifications', user?.id],
+    queryKey: ['global-notifications-count', user?.id, user?.email],
     queryFn: async () => {
-      const { count } = await supabase
-        .from('settlements')
-        .select('id', { count: 'exact', head: true })
-        .eq('paid_to', user!.id)
-        .eq('status', 'AWAITING_CONFIRMATION')
-      return count ?? 0
+      const [settlementsRes, invitesRes] = await Promise.all([
+        supabase
+          .from('settlements')
+          .select('id', { count: 'exact', head: true })
+          .eq('paid_to', user!.id)
+          .eq('status', 'AWAITING_CONFIRMATION'),
+        user?.email
+          ? supabase
+              .from('group_invites')
+              .select('id', { count: 'exact', head: true })
+              .ilike('email', user.email)
+              .eq('status', 'pending')
+          : Promise.resolve({ count: 0 }),
+      ])
+      return (settlementsRes.count ?? 0) + (invitesRes.count ?? 0)
     },
     enabled: !!user?.id,
     refetchInterval: 30_000,
-    select: (data) => data,
   })
 
   return (
@@ -389,6 +400,7 @@ function AppRoutes() {
       {/* Public routes */}
       <Route path="/login" element={user ? <Navigate to="/dashboard" replace /> : <Login />} />
       <Route path="/signup" element={user ? <Navigate to="/dashboard" replace /> : <Signup />} />
+      <Route path="/forgot-password" element={user ? <Navigate to="/dashboard" replace /> : <ForgotPassword />} />
       <Route path="/invite/:token" element={<InviteAccept />} />
 
       {/* Protected routes with sidebar layout */}
@@ -470,16 +482,73 @@ function AppRoutes() {
   )
 }
 
+class ErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props)
+    this.state = { hasError: false, message: '' }
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error.message || 'An unexpected error occurred.' }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div style={{
+          minHeight: '100vh',
+          background: 'var(--color-canvas)',
+          color: 'var(--color-ink)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: 24,
+        }}>
+          <div className="card" style={{ maxWidth: 420, width: '100%', padding: 28, textAlign: 'center' }}>
+            <h2 className="title-md" style={{ marginBottom: 8 }}>Something went wrong</h2>
+            <p className="body-sm text-muted" style={{ marginBottom: 20 }}>{this.state.message}</p>
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  this.setState({ hasError: false, message: '' })
+                  window.location.href = '/dashboard'
+                }}
+              >
+                Go to Dashboard
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => window.location.reload()}
+              >
+                Reload
+              </button>
+            </div>
+          </div>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
+
 export default function App() {
   return (
-    <BrowserRouter>
-      <QueryClientProvider client={queryClient}>
-        <ThemeProvider>
-          <AuthProvider>
-            <AppRoutes />
-          </AuthProvider>
-        </ThemeProvider>
-      </QueryClientProvider>
-    </BrowserRouter>
+    <ErrorBoundary>
+      <BrowserRouter>
+        <QueryClientProvider client={queryClient}>
+          <ThemeProvider>
+            <AuthProvider>
+              <AppRoutes />
+            </AuthProvider>
+          </ThemeProvider>
+        </QueryClientProvider>
+      </BrowserRouter>
+    </ErrorBoundary>
   )
 }

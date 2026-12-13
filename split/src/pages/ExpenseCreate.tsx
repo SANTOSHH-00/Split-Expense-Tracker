@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -31,10 +31,25 @@ interface ParticipantSplit {
   value: number
 }
 
+interface ScannedBillItem {
+  name: string
+  quantity: number
+  unitPrice: number
+  total: number
+}
+
+interface ScannedBill {
+  merchant: string
+  items: ScannedBillItem[]
+  tax: number
+  grandTotal: number
+}
+
 export function ExpenseCreate() {
   const { id: routeGroupId } = useParams<{ id: string }>()
   const { user } = useAuth()
   const navigate = useNavigate()
+  const qc = useQueryClient()
   const [searchParams] = useSearchParams()
 
   const [selectedGroupId, setSelectedGroupId] = useState(routeGroupId || '')
@@ -47,10 +62,10 @@ export function ExpenseCreate() {
   // Bill scanner states
   const [showScanner, setShowScanner] = useState(false)
   const [scanLoading, setScanLoading] = useState(false)
-  const [scannedBill, setScannedBill] = useState<{ merchant: string; items: any[]; tax: number; grandTotal: number } | null>(null)
+  const [scannedBill, setScannedBill] = useState<ScannedBill | null>(null)
   const [scanError, setScanError] = useState('')
   const [itemShares, setItemShares] = useState<Record<number, string[]>>({})
-  const [appliedItems, setAppliedItems] = useState<any[] | null>(null)
+  const [appliedItems, setAppliedItems] = useState<ScannedBillItem[] | null>(null)
 
   // Fetch user's groups for search selector
   const { data: groups = [] } = useQuery({
@@ -61,7 +76,9 @@ export function ExpenseCreate() {
         .from('group_members')
         .select('groups(id, name)')
         .eq('user_id', user.id)
-      return (data || []).map((r: any) => r.groups).filter(Boolean) as { id: string; name: string }[]
+      return (data || [])
+        .map((r) => r.groups as unknown as { id: string; name: string } | null)
+        .filter((g): g is { id: string; name: string } => g !== null)
     },
     enabled: !routeGroupId && !!user?.id,
   })
@@ -99,10 +116,12 @@ export function ExpenseCreate() {
 
   useEffect(() => {
     if (members.length > 0) {
-      setParticipants(members.map((m) => {
-        const u = m.users as any
-        return { userId: m.user_id, name: u?.full_name || 'Unknown', included: true, value: 1 }
-      }))
+      setParticipants(members.map((m) => ({
+        userId: m.user_id,
+        name: m.users?.full_name || 'Unknown',
+        included: true,
+        value: 1,
+      })))
       // Set paid_by default
       const hasMe = members.some((m) => m.user_id === user?.id)
       setValue('paid_by', hasMe ? (user?.id || '') : (members[0]?.user_id || ''))
@@ -164,7 +183,7 @@ export function ExpenseCreate() {
     setServerError('')
 
     const included = participants.filter((p) => p.included)
-    let splits: { userId: string; owedShare: number; shareUnits?: number }[] = []
+    let splits: { userId: string; owedShare: number; shareUnits?: number }[]
 
     if (values.split_type === 'equal') {
       splits = splitEqually(values.amount, included.map(p => p.userId), values.paid_by)
@@ -202,6 +221,8 @@ export function ExpenseCreate() {
     )
 
     if (splitErr) { setServerError(splitErr.message); return }
+    qc.invalidateQueries({ queryKey: ['group', selectedGroupId] })
+    qc.invalidateQueries({ queryKey: ['dashboard'] })
     navigate(`/groups/${selectedGroupId}/expenses/${expense.id}`)
   }
 
@@ -249,7 +270,7 @@ export function ExpenseCreate() {
         // Default everyone to share all items
         const initialShares: Record<number, string[]> = {}
         const allUserIds = members.map(m => m.user_id)
-        demo.items.forEach((_: any, idx: number) => {
+        demo.items.forEach((_, idx: number) => {
           initialShares[idx] = [...allUserIds]
         })
         setItemShares(initialShares)
@@ -265,15 +286,15 @@ export function ExpenseCreate() {
         setScannedBill(data)
         const initialShares: Record<number, string[]> = {}
         const allUserIds = members.map(m => m.user_id)
-        data.items.forEach((_: any, idx: number) => {
+        data.items.forEach((_: ScannedBillItem, idx: number) => {
           initialShares[idx] = [...allUserIds]
         })
         setItemShares(initialShares)
       } else {
         throw new Error("Invalid bill data structure returned from AI.")
       }
-    } catch (err: any) {
-      setScanError(err.message || 'Failed to scan bill')
+    } catch (err: unknown) {
+      setScanError(err instanceof Error ? err.message : 'Failed to scan bill')
     } finally {
       setScanLoading(false)
     }
@@ -332,7 +353,7 @@ export function ExpenseCreate() {
     const memberTotals: Record<string, number> = {}
     members.forEach(m => { memberTotals[m.user_id] = 0 })
 
-    scannedBill.items.forEach((item: any, itemIdx: number) => {
+    scannedBill.items.forEach((item, itemIdx: number) => {
       const sharers = itemShares[itemIdx] || []
       if (sharers.length > 0) {
         const shareAmount = item.total / sharers.length
@@ -342,7 +363,7 @@ export function ExpenseCreate() {
       }
     })
 
-    const subtotal = scannedBill.items.reduce((sum: number, item: any) => sum + item.total, 0)
+    const subtotal = scannedBill.items.reduce((sum: number, item) => sum + item.total, 0)
     const tax = scannedBill.tax || 0
     if (tax > 0 && subtotal > 0) {
       members.forEach(m => {
@@ -537,10 +558,9 @@ export function ExpenseCreate() {
                 <div>
                   <label className="form-label" htmlFor="expense-paidby">Paid by</label>
                   <select id="expense-paidby" className="input" {...register('paid_by')}>
-                    {members.map((m) => {
-                      const u = m.users as any
-                      return <option key={m.user_id} value={m.user_id}>{u?.full_name || u?.email}</option>
-                    })}
+                    {members.map((m) => (
+                      <option key={m.user_id} value={m.user_id}>{m.users?.full_name || m.users?.email}</option>
+                    ))}
                   </select>
                   {errors.paid_by && <p className="form-error">{errors.paid_by.message}</p>}
                 </div>
@@ -775,7 +795,7 @@ export function ExpenseCreate() {
                         {/* Avatars of group members */}
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                           {members.map(m => {
-                            const u = m.users as any
+                            const u = m.users
                             const isShared = sharers.includes(m.user_id)
                             return (
                               <button

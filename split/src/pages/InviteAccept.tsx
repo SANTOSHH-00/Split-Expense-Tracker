@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../supabaseClient'
 import { useAuth } from '../contexts/AuthContext'
 import { Wallet } from 'lucide-react'
@@ -8,12 +9,42 @@ export function InviteAccept() {
   const { token } = useParams<{ token: string }>()
   const { user } = useAuth()
   const navigate = useNavigate()
-  const [status, setStatus] = useState<'checking' | 'valid' | 'invalid' | 'joining' | 'done' | 'error'>('checking')
+  const qc = useQueryClient()
+  const [status, setStatus] = useState<'checking' | 'valid' | 'invalid' | 'joining' | 'done' | 'error'>(
+    () => (token ? 'checking' : 'invalid')
+  )
   const [groupName, setGroupName] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
 
   useEffect(() => {
-    if (!token) return setStatus('invalid')
+    if (!token) return
+
+    const joinGroup = async (groupId: string, inviteId: string) => {
+      setStatus('joining')
+      try {
+        const { error: memberErr } = await supabase
+          .from('group_members')
+          .insert({ group_id: groupId, user_id: user?.id })
+
+        if (memberErr && !memberErr.message.includes('duplicate')) throw memberErr
+
+        await supabase
+          .from('group_invites')
+          .update({ status: 'accepted' })
+          .eq('id', inviteId)
+
+        qc.invalidateQueries({ queryKey: ['sidebar-groups'] })
+        qc.invalidateQueries({ queryKey: ['dashboard'] })
+        qc.invalidateQueries({ queryKey: ['pending-group-invites'] })
+        qc.invalidateQueries({ queryKey: ['global-notifications-count'] })
+
+        setStatus('done')
+        setTimeout(() => navigate(`/groups/${groupId}`), 1500)
+      } catch (e: unknown) {
+        setErrorMsg(e instanceof Error ? e.message : 'Failed to join group')
+        setStatus('error')
+      }
+    }
 
     const checkInvite = async () => {
       const { data, error } = await supabase
@@ -22,7 +53,10 @@ export function InviteAccept() {
         .eq('token', token)
         .single()
 
-      if (error || !data) return setStatus('invalid')
+      if (error || !data) {
+        setStatus('invalid')
+        return
+      }
       if (data.status !== 'pending') {
         setStatus('invalid')
         setErrorMsg(data.status === 'accepted' ? 'This invite has already been accepted.' : 'This invite has expired.')
@@ -34,46 +68,20 @@ export function InviteAccept() {
         return
       }
 
-      const groupData = (data.groups as any) as { name: string } | null
+      const groupData = data.groups as unknown as { name: string } | null
       setGroupName(groupData?.name || 'this group')
       setStatus('valid')
 
-      // If not logged in, redirect to signup with token in query
       if (!user) {
         navigate(`/signup?invite=${token}`, { replace: true })
         return
       }
 
-      // Auto-join
       await joinGroup(data.group_id, data.id)
     }
 
     checkInvite()
-  }, [token, user])
-
-  const joinGroup = async (groupId: string, inviteId: string) => {
-    setStatus('joining')
-    try {
-      // Add as member
-      const { error: memberErr } = await supabase
-        .from('group_members')
-        .insert({ group_id: groupId, user_id: user?.id })
-
-      if (memberErr && !memberErr.message.includes('duplicate')) throw memberErr
-
-      // Update invite status
-      await supabase
-        .from('group_invites')
-        .update({ status: 'accepted' })
-        .eq('id', inviteId)
-
-      setStatus('done')
-      setTimeout(() => navigate(`/groups/${groupId}`), 1500)
-    } catch (e: unknown) {
-      setErrorMsg(e instanceof Error ? e.message : 'Failed to join group')
-      setStatus('error')
-    }
-  }
+  }, [token, user, navigate, qc])
 
   const statusContent = {
     checking: { icon: '⏳', title: 'Checking invite…', desc: '' },
@@ -94,7 +102,7 @@ export function InviteAccept() {
           width: 48, height: 48, borderRadius: 12, background: 'var(--color-primary)',
           display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 24px',
         }}>
-          <Wallet size={22} color="#fff" />
+          <Wallet size={22} color="var(--color-on-primary)" />
         </div>
         <div className="card" style={{ padding: 40 }}>
           <div style={{ fontSize: 40, marginBottom: 16 }}>{statusContent.icon}</div>

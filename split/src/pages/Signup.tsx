@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -20,6 +20,8 @@ type FormValues = z.infer<typeof schema>
 
 export function Signup() {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const inviteToken = searchParams.get('invite')
   const [showPw, setShowPw] = useState(false)
   const [serverError, setServerError] = useState('')
   const [success, setSuccess] = useState(false)
@@ -30,11 +32,13 @@ export function Signup() {
 
   const onSubmit = async (values: FormValues) => {
     setServerError('')
+    const redirectPath = inviteToken ? `/invite/${inviteToken}` : '/dashboard'
     const { error } = await supabase.auth.signUp({
       email: values.email,
       password: values.password,
       options: {
         data: { full_name: values.full_name },
+        emailRedirectTo: `${window.location.origin}${redirectPath}`,
       },
     })
 
@@ -42,7 +46,7 @@ export function Signup() {
       setServerError(error.message)
     } else {
       setSuccess(true)
-      setTimeout(() => navigate('/dashboard'), 2000)
+      setTimeout(() => navigate(inviteToken ? `/invite/${inviteToken}` : '/dashboard'), 2000)
     }
   }
 
@@ -64,7 +68,7 @@ export function Signup() {
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             margin: '0 auto 16px',
           }}>
-            <Wallet size={22} color="#fff" />
+            <Wallet size={22} color="var(--color-on-primary)" />
           </div>
           <h1 className="display-lg" style={{ marginBottom: 6 }}>Create account</h1>
           <p className="body-sm text-muted">Start splitting expenses with friends</p>
@@ -171,7 +175,7 @@ export function Signup() {
 
         <p className="body-sm text-muted" style={{ textAlign: 'center', marginTop: 20 }}>
           Already have an account?{' '}
-          <Link to="/login" style={{ color: 'var(--color-ink)', fontWeight: 500, textDecoration: 'none' }}>
+          <Link to={inviteToken ? `/login?invite=${inviteToken}` : '/login'} style={{ color: 'var(--color-ink)', fontWeight: 500, textDecoration: 'none' }}>
             Sign in
           </Link>
         </p>

@@ -34,6 +34,13 @@ export interface GroupMember {
   users?: User
 }
 
+export interface ExpenseItem {
+  name: string
+  price: number
+  quantity?: number
+  assigned_to?: string[]
+}
+
 export interface Expense {
   id: string
   group_id: string
@@ -48,7 +55,7 @@ export interface Expense {
   created_at: string
   updated_at: string
   deleted_at: string | null
-  items?: any[] | null
+  items?: ExpenseItem[] | null
   // Joined
   payer?: User
   splits?: ExpenseSplit[]

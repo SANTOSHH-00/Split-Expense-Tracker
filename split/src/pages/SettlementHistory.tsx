@@ -152,9 +152,9 @@ export function SettlementHistory() {
             <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--color-hairline)' }}>
               <h2 className="title-sm">All settlements</h2>
             </div>
-            {settlements.map((s: any) => {
-              const payer = s.payer as any
-              const payee = s.payee as any
+            {settlements.map((s) => {
+              const payer = s.payer as { id?: string; full_name?: string } | undefined
+              const payee = s.payee as { id?: string; full_name?: string } | undefined
               const status: SettlementStatus = s.status
               const isMyPayment = s.paid_by === user?.id
               const isMyReceipt = s.paid_to  === user?.id

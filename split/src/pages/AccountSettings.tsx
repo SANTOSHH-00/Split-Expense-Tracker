@@ -22,9 +22,10 @@ type ProfileValues = z.infer<typeof profileSchema>
 type PasswordValues = z.infer<typeof passwordSchema>
 
 export function AccountSettings() {
-  const { profile, signOut } = useAuth()
+  const { user, profile, signOut } = useAuth()
   const qc = useQueryClient()
   const [toast, setToast] = useState('')
+  const [errorMsg, setErrorMsg] = useState('')
   const [groqKey, setGroqKey] = useState(() => localStorage.getItem('money_split_groq_api_key') || '')
 
   const showToast = (msg: string) => {
@@ -45,22 +46,36 @@ export function AccountSettings() {
   })
 
   const onProfileSave = async (values: ProfileValues) => {
+    setErrorMsg('')
+    const userId = profile?.id || user?.id
+    if (!userId) {
+      setErrorMsg('User session not found. Please sign in again.')
+      return
+    }
     const { error } = await supabase
       .from('users')
-      .update({ 
+      .upsert({
+        id: userId,
+        email: profile?.email || user?.email || '',
         full_name: values.full_name,
         upi_id: values.upi_id || null,
       })
-      .eq('id', profile!.id)
 
-    if (error) return
+    if (error) {
+      setErrorMsg(error.message)
+      return
+    }
     qc.invalidateQueries()
     showToast('Profile updated')
   }
 
   const onPasswordChange = async (values: PasswordValues) => {
+    setErrorMsg('')
     const { error } = await supabase.auth.updateUser({ password: values.password })
-    if (error) return
+    if (error) {
+      setErrorMsg(error.message)
+      return
+    }
     passwordForm.reset()
     showToast('Password changed')
   }
@@ -83,18 +98,27 @@ export function AccountSettings() {
       </div>
 
       <div className="page-body">
+        {errorMsg && (
+          <div style={{
+            background: 'var(--color-error-bg)', color: 'var(--color-error)',
+            padding: '10px 14px', borderRadius: 'var(--radius-md)',
+            fontSize: 14, marginBottom: 20,
+          }}>
+            {errorMsg}
+          </div>
+        )}
         <div className="settings-grid">
           {/* Left Column: Profile & Password */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
             {/* Avatar / Profile info */}
             <div className="card" style={{ padding: '24px 28px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 20 }}>
-                <div className="avatar avatar-lg" style={{ background: 'var(--color-primary)', color: '#fff', fontSize: 20 }}>
-                  {profile ? getInitials(profile.full_name) : <UserCircle2 size={24} />}
+                <div className="avatar avatar-lg" style={{ background: 'var(--color-primary)', color: 'var(--color-on-primary)', fontSize: 20 }}>
+                  {profile?.full_name ? getInitials(profile.full_name) : <UserCircle2 size={24} />}
                 </div>
                 <div>
-                  <p className="title-sm">{profile?.full_name || '…'}</p>
-                  <p className="caption">{profile?.email}</p>
+                  <p className="title-sm">{profile?.full_name || user?.email || 'Your account'}</p>
+                  <p className="caption">{profile?.email || user?.email || ''}</p>
                 </div>
               </div>
 
@@ -237,7 +261,7 @@ function AppearanceCard() {
                 padding: '14px 10px',
                 borderRadius: 'var(--radius-md)',
                 border: isActive ? '2px solid var(--color-primary)' : '1px solid var(--color-hairline)',
-                background: isActive ? 'rgba(245,78,0,0.06)' : 'var(--color-surface-card)',
+                background: isActive ? 'var(--color-canvas-soft-2)' : 'var(--color-surface-card)',
                 cursor: 'pointer',
                 color: isActive ? 'var(--color-primary)' : 'var(--color-body)',
                 transition: 'all 120ms',

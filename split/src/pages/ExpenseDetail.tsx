@@ -5,7 +5,7 @@ import { supabase } from '../supabaseClient'
 import { useAuth } from '../contexts/AuthContext'
 import { formatCurrency, formatDate, formatRelativeTime, getInitials } from '../utils/formatters'
 import { ArrowLeft, Edit2, Trash2, Send, MessageCircle } from 'lucide-react'
-import type { ExpenseComment } from '../types'
+import type { ExpenseComment, User } from '../types'
 
 export function ExpenseDetail() {
   const { id: groupId, eid } = useParams<{ id: string; eid: string }>()
@@ -57,13 +57,13 @@ export function ExpenseDetail() {
         schema: 'public',
         table: 'expense_comments',
         filter: `expense_id=eq.${eid}`,
-      }, async (payload: any) => {
+      }, async (payload: { eventType: string; new: Record<string, unknown> }) => {
         if (payload.eventType === 'INSERT') {
           const { data: userProfile } = await supabase
-            .from('users').select('id, full_name, email').eq('id', payload.new.user_id).single()
-          setComments((prev) => [...prev, { ...payload.new, users: userProfile }])
+            .from('users').select('id, full_name, email').eq('id', payload.new.user_id as string).single()
+          setComments((prev) => [...prev, { ...(payload.new as unknown as ExpenseComment), users: (userProfile as unknown as User) || undefined }])
         } else if (payload.eventType === 'UPDATE') {
-          setComments((prev) => prev.map((c) => c.id === payload.new.id ? { ...c, ...payload.new } : c))
+          setComments((prev) => prev.map((c) => c.id === payload.new.id ? { ...c, ...(payload.new as unknown as Partial<ExpenseComment>) } : c))
         }
       })
       .subscribe()
@@ -114,7 +114,7 @@ export function ExpenseDetail() {
 
   if (!expense) return <div className="page-body"><p>Expense not found.</p></div>
 
-  const payer = expense.payer as any
+  const payer = expense.payer as { id?: string; full_name?: string; email?: string } | undefined
   const splits = expense.expense_splits || []
   const SPLIT_LABEL: Record<string, string> = { equal: 'Equal', exact: 'Exact amounts', percentage: 'Percentage', shares: 'Shares' }
 
@@ -177,17 +177,17 @@ export function ExpenseDetail() {
           <div className="card" style={{ marginBottom: 20 }}>
             <h2 className="title-sm" style={{ marginBottom: 16 }}>Items bought</h2>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              {expense.items.map((item: any, idx: number) => (
+              {(expense.items as { name: string; quantity?: number; unitPrice?: number; total?: number }[]).map((item, idx: number) => (
                 <div key={idx} style={{
                   display: 'flex', justifyContent: 'space-between', alignItems: 'center',
                   padding: '10px 0', borderBottom: '1px solid var(--color-hairline-soft)'
                 }}>
                   <div>
                     <p style={{ fontSize: 14, fontWeight: 600, color: 'var(--color-ink)' }}>{item.name}</p>
-                    <p className="caption">Qty: {item.quantity} × {formatCurrency(item.unitPrice)}</p>
+                    <p className="caption">Qty: {item.quantity ?? 1} × {formatCurrency(item.unitPrice ?? 0)}</p>
                   </div>
                   <p className="mono" style={{ fontSize: 14, fontWeight: 700, color: 'var(--color-ink)' }}>
-                    {formatCurrency(item.total)}
+                    {formatCurrency(item.total ?? 0)}
                   </p>
                 </div>
               ))}
@@ -199,8 +199,8 @@ export function ExpenseDetail() {
         <div className="card" style={{ marginBottom: 20 }}>
           <h2 className="title-sm" style={{ marginBottom: 16 }}>Split breakdown</h2>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            {splits.map((split: any) => {
-              const u = split.users as any
+            {(splits as Array<{ user_id: string; owed_share: number; users?: { full_name?: string } }>).map((split) => {
+              const u = split.users
               const isPayer = split.user_id === expense.paid_by
               return (
                 <div key={split.user_id} style={{
@@ -243,7 +243,7 @@ export function ExpenseDetail() {
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                 {comments.map((c) => {
-                  const author = c.users as any
+                  const author = c.users
                   const isMe = c.user_id === user?.id
                   const isDeleted = !!c.deleted_at
 
@@ -252,7 +252,7 @@ export function ExpenseDetail() {
                       <div className="avatar avatar-sm" style={{
                         flexShrink: 0,
                         background: isMe ? 'var(--color-primary)' : 'var(--color-surface-strong)',
-                        color: isMe ? '#fff' : 'var(--color-ink)',
+                        color: isMe ? 'var(--color-on-primary)' : 'var(--color-ink)',
                       }}>
                         {getInitials(author?.full_name || '?')}
                       </div>
