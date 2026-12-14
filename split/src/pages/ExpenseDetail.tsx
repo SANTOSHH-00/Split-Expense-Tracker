@@ -9,13 +9,14 @@ import type { ExpenseComment, User } from '../types'
 
 export function ExpenseDetail() {
   const { id: groupId, eid } = useParams<{ id: string; eid: string }>()
-  const { user } = useAuth()
+  const { user, profile } = useAuth()
   const navigate = useNavigate()
   const qc = useQueryClient()
-  const [comments, setComments] = useState<ExpenseComment[]>([])
   const [commentText, setCommentText] = useState('')
   const [sendingComment, setSendingComment] = useState(false)
+  const [commentError, setCommentError] = useState('')
   const chatEndRef = useRef<HTMLDivElement>(null)
+  const prevCommentCountRef = useRef(0)
 
   const { data: expense, isLoading } = useQuery({
     queryKey: ['expense', eid],
@@ -34,20 +35,24 @@ export function ExpenseDetail() {
     enabled: !!eid,
   })
 
-  // Load initial comments
-  useEffect(() => {
-    if (!eid) return
-    supabase
-      .from('expense_comments')
-      .select('*, users(id, full_name, email)')
-      .eq('expense_id', eid)
-      .order('created_at', { ascending: true })
-      .then(({ data }) => {
-        if (data) setComments(data as ExpenseComment[])
-      })
-  }, [eid])
+  // Load comments with automatic polling fallback so messages always arrive
+  // even if Supabase Realtime publication is not enabled for expense_comments.
+  const { data: comments = [] } = useQuery<ExpenseComment[]>({
+    queryKey: ['expense-comments', eid],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from('expense_comments')
+        .select('*, users(id, full_name, email)')
+        .eq('expense_id', eid!)
+        .order('created_at', { ascending: true })
+      if (error) throw error
+      return (data || []) as ExpenseComment[]
+    },
+    enabled: !!eid,
+    refetchInterval: 4000,
+  })
 
-  // Real-time subscription
+  // Real-time subscription for instant updates when enabled in Supabase
   useEffect(() => {
     if (!eid) return
     const channel = supabase
@@ -61,35 +66,90 @@ export function ExpenseDetail() {
         if (payload.eventType === 'INSERT') {
           const { data: userProfile } = await supabase
             .from('users').select('id, full_name, email').eq('id', payload.new.user_id as string).single()
-          setComments((prev) => [...prev, { ...(payload.new as unknown as ExpenseComment), users: (userProfile as unknown as User) || undefined }])
+          const incoming: ExpenseComment = {
+            ...(payload.new as unknown as ExpenseComment),
+            users: (userProfile as unknown as User) || undefined,
+          }
+          qc.setQueryData<ExpenseComment[]>(['expense-comments', eid], (prev = []) => {
+            if (prev.some((c) => c.id === incoming.id)) return prev
+            return [...prev, incoming]
+          })
         } else if (payload.eventType === 'UPDATE') {
-          setComments((prev) => prev.map((c) => c.id === payload.new.id ? { ...c, ...(payload.new as unknown as Partial<ExpenseComment>) } : c))
+          qc.setQueryData<ExpenseComment[]>(['expense-comments', eid], (prev = []) =>
+            prev.map((c) => c.id === payload.new.id ? { ...c, ...(payload.new as unknown as Partial<ExpenseComment>) } : c)
+          )
         }
       })
       .subscribe()
 
     return () => { supabase.removeChannel(channel) }
-  }, [eid])
+  }, [eid, qc])
 
-  // Auto-scroll chat
+  // Auto-scroll chat only when new messages arrive
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [comments])
+    if (comments.length > prevCommentCountRef.current) {
+      chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+    }
+    prevCommentCountRef.current = comments.length
+  }, [comments.length])
 
   const sendComment = async () => {
-    if (!commentText.trim() || !user || !eid) return
+    if (!commentText.trim() || !user || !eid || sendingComment) return
     setSendingComment(true)
-    await supabase.from('expense_comments').insert({
-      expense_id: eid,
-      user_id: user.id,
-      content: commentText.trim(),
-    })
-    setCommentText('')
+    setCommentError('')
+
+    const { data, error } = await supabase
+      .from('expense_comments')
+      .insert({
+        expense_id: eid,
+        user_id: user.id,
+        content: commentText.trim(),
+      })
+      .select('*, users(id, full_name, email)')
+      .single()
+
     setSendingComment(false)
+
+    if (error) {
+      setCommentError(error.message || 'Failed to send message')
+      return
+    }
+
+    if (data) {
+      const created: ExpenseComment = {
+        ...(data as ExpenseComment),
+        users: (data as ExpenseComment).users || (profile ? {
+          id: user.id,
+          email: profile.email,
+          full_name: profile.full_name,
+          created_at: profile.created_at,
+        } : undefined),
+      }
+      qc.setQueryData<ExpenseComment[]>(['expense-comments', eid], (prev = []) => {
+        if (prev.some((c) => c.id === created.id)) return prev
+        return [...prev, created]
+      })
+    }
+
+    setCommentText('')
   }
 
   const deleteComment = async (commentId: string) => {
-    await supabase.from('expense_comments').update({ deleted_at: new Date().toISOString() }).eq('id', commentId)
+    setCommentError('')
+    const deletedAt = new Date().toISOString()
+    const { error } = await supabase
+      .from('expense_comments')
+      .update({ deleted_at: deletedAt })
+      .eq('id', commentId)
+
+    if (error) {
+      setCommentError(error.message || 'Failed to delete message')
+      return
+    }
+
+    qc.setQueryData<ExpenseComment[]>(['expense-comments', eid], (prev = []) =>
+      prev.map((c) => c.id === commentId ? { ...c, deleted_at: deletedAt } : c)
+    )
   }
 
   const softDeleteExpense = async () => {
@@ -288,6 +348,9 @@ export function ExpenseDetail() {
           </div>
 
           {/* Input */}
+          {commentError && (
+            <p className="form-error" style={{ marginBottom: 8 }}>{commentError}</p>
+          )}
           <div style={{ display: 'flex', gap: 10, paddingTop: 12, borderTop: '1px solid var(--color-hairline-soft)' }}>
             <input
               type="text"

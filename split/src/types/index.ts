@@ -4,6 +4,43 @@ export type GroupCategory = 'home' | 'trip' | 'couple' | 'other'
 export type SplitMechanism = 'equal' | 'exact' | 'percentage' | 'shares'
 export type InviteStatus = 'pending' | 'accepted' | 'expired'
 export type SettlementStatus = 'PENDING' | 'AWAITING_CONFIRMATION' | 'SETTLED' | 'DISPUTED'
+export type PaymentSource = 'wallet' | 'upi' | 'cash' | 'card' | 'other'
+export type ReceiveDestination = 'upi' | 'wallet'
+export type WalletTransactionType =
+  | 'top_up'
+  | 'expense_payment'
+  | 'settlement_credit'
+  | 'settlement_debit'
+  | 'adjustment'
+
+export interface Wallet {
+  id: string
+  user_id: string
+  group_id: string | null
+  name: string
+  balance: number
+  budget_limit: number | null
+  currency: string
+  created_at: string
+  updated_at: string
+  groups?: { id: string; name: string; group_type?: GroupCategory } | null
+}
+
+export interface WalletTransaction {
+  id: string
+  wallet_id: string
+  user_id: string
+  type: WalletTransactionType
+  amount: number
+  balance_after: number
+  description: string | null
+  expense_id: string | null
+  settlement_id: string | null
+  group_id: string | null
+  created_at: string
+  wallets?: { id: string; name: string } | null
+  groups?: { id: string; name: string } | null
+}
 
 export interface User {
   id: string
@@ -56,6 +93,8 @@ export interface Expense {
   updated_at: string
   deleted_at: string | null
   items?: ExpenseItem[] | null
+  payment_source?: PaymentSource
+  wallet_id?: string | null
   // Joined
   payer?: User
   splits?: ExpenseSplit[]
@@ -103,6 +142,8 @@ export interface Settlement {
   date: string
   payment_method: string
   status: SettlementStatus
+  receive_to?: ReceiveDestination
+  receiver_wallet_id?: string | null
   screenshot_url?: string | null
   claimed_paid_at?: string | null
   confirmed_at?: string | null

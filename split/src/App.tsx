@@ -25,6 +25,7 @@ import { AccountSettings } from './pages/AccountSettings'
 import { InviteAccept } from './pages/InviteAccept'
 import { ImportCSV } from './pages/ImportCSV'
 import { Help } from './pages/Help'
+import { WalletPage } from './pages/Wallet'
 import { getInitials, formatDate } from './utils/formatters'
 import {
   LayoutDashboard,
@@ -164,6 +165,10 @@ function Sidebar({ onCollapse }: { onCollapse: () => void }) {
         <NavLink to="/dashboard" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
           <LayoutDashboard size={16} />
           Dashboard
+        </NavLink>
+        <NavLink to="/wallet" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+          <Wallet size={16} />
+          Trip Wallet
         </NavLink>
         <NavLink to="/groups/new" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
           <Plus size={16} />
@@ -468,6 +473,11 @@ function AppRoutes() {
       <Route path="/account" element={
         <ProtectedRoute>
           <AppShell><AccountSettings /></AppShell>
+        </ProtectedRoute>
+      } />
+      <Route path="/wallet" element={
+        <ProtectedRoute>
+          <AppShell><WalletPage /></AppShell>
         </ProtectedRoute>
       } />
       <Route path="/help" element={

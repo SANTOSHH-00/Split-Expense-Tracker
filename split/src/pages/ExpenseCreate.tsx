@@ -6,13 +6,14 @@ import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { supabase } from '../supabaseClient'
 import { useAuth } from '../contexts/AuthContext'
-import { ArrowLeft, Camera, AlertCircle } from 'lucide-react'
+import { ArrowLeft, Camera, AlertCircle, Wallet } from 'lucide-react'
 import { todayISO, formatCurrency } from '../utils/formatters'
 import {
   splitEqually, splitExact, splitByPercentage, splitByShares,
   validateExactSplit, validatePercentageSplit
 } from '../utils/splitting'
-import type { SplitMechanism, GroupMember } from '../types'
+import { fetchUserWallets, spendFromWalletForExpense } from '../utils/wallet'
+import type { SplitMechanism, GroupMember, PaymentSource } from '../types'
 
 const schema = z.object({
   description: z.string().min(1, 'Description is required').max(200),
@@ -58,6 +59,8 @@ export function ExpenseCreate() {
 
   const [serverError, setServerError] = useState('')
   const [splitError, setSplitError] = useState('')
+  const [paymentSource, setPaymentSource] = useState<PaymentSource>('other')
+  const [selectedWalletId, setSelectedWalletId] = useState<string>('')
 
   // Bill scanner states
   const [showScanner, setShowScanner] = useState(false)
@@ -110,6 +113,38 @@ export function ExpenseCreate() {
 
   const splitType = watch('split_type') as SplitMechanism
   const amount = watch('amount') || 0
+  const paidBy = watch('paid_by')
+
+  // Fetch user's wallets (gracefully returns [] if wallet migration isn't run yet)
+  const { data: userWallets = [] } = useQuery({
+    queryKey: ['wallets', user?.id],
+    queryFn: async () => {
+      if (!user?.id) return []
+      try {
+        return await fetchUserWallets(user.id)
+      } catch {
+        return []
+      }
+    },
+    enabled: !!user?.id,
+  })
+
+  // Auto-select trip wallet for the chosen group, or fallback to first wallet
+  useEffect(() => {
+    if (userWallets.length === 0) {
+      setSelectedWalletId('')
+      return
+    }
+    const groupWallet = userWallets.find((w) => w.group_id === selectedGroupId)
+    const generalWallet = userWallets.find((w) => w.group_id === null)
+    const preferred = groupWallet || generalWallet || userWallets[0]
+    if (preferred && (!selectedWalletId || !userWallets.some((w) => w.id === selectedWalletId))) {
+      setSelectedWalletId(preferred.id)
+    }
+  }, [userWallets, selectedGroupId, selectedWalletId])
+
+  const activeWallet = userWallets.find((w) => w.id === selectedWalletId)
+  const isPayingWithWallet = paymentSource === 'wallet' && paidBy === user?.id && !!activeWallet
 
   // Participants state — default all members included
   const [participants, setParticipants] = useState<ParticipantSplit[]>([])
@@ -195,6 +230,14 @@ export function ExpenseCreate() {
       splits = splitByShares(values.amount, included.map(p => ({ userId: p.userId, units: p.value })), values.paid_by)
     }
 
+    // Validate wallet balance if paying from wallet
+    if (isPayingWithWallet && activeWallet && Number(activeWallet.balance) < values.amount) {
+      setServerError(
+        `Insufficient balance in ${activeWallet.name} (${formatCurrency(activeWallet.balance)} available, ${formatCurrency(values.amount)} required).`
+      )
+      return
+    }
+
     // Insert expense
     const { data: expense, error } = await supabase.from('expenses').insert({
       group_id: selectedGroupId,
@@ -206,6 +249,7 @@ export function ExpenseCreate() {
       date: values.date,
       created_by: user?.id,
       items: appliedItems,
+      ...(isPayingWithWallet && activeWallet ? { payment_source: 'wallet', wallet_id: activeWallet.id } : {}),
     }).select().single()
 
     if (error || !expense) { setServerError(error?.message || 'Failed to create expense'); return }
@@ -221,6 +265,25 @@ export function ExpenseCreate() {
     )
 
     if (splitErr) { setServerError(splitErr.message); return }
+
+    // Deduct from wallet if paid from wallet
+    if (isPayingWithWallet && activeWallet) {
+      try {
+        await spendFromWalletForExpense({
+          walletId: activeWallet.id,
+          expenseId: expense.id,
+          groupId: selectedGroupId,
+          amount: values.amount,
+          description: values.description,
+        })
+        qc.invalidateQueries({ queryKey: ['wallets', user?.id] })
+        qc.invalidateQueries({ queryKey: ['wallet-transactions', user?.id] })
+      } catch (walletErr: unknown) {
+        setServerError(walletErr instanceof Error ? walletErr.message : 'Expense saved, but wallet deduction failed')
+        return
+      }
+    }
+
     qc.invalidateQueries({ queryKey: ['group', selectedGroupId] })
     qc.invalidateQueries({ queryKey: ['dashboard'] })
     navigate(`/groups/${selectedGroupId}/expenses/${expense.id}`)
@@ -564,6 +627,51 @@ export function ExpenseCreate() {
                   </select>
                   {errors.paid_by && <p className="form-error">{errors.paid_by.message}</p>}
                 </div>
+
+                {paidBy === user?.id && userWallets.length > 0 && (
+                  <div style={{ marginTop: 18, paddingTop: 16, borderTop: '1px solid var(--color-hairline-soft)' }}>
+                    <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <Wallet size={14} /> Payment Source
+                    </label>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: paymentSource === 'wallet' ? 12 : 0 }}>
+                      <button
+                        type="button"
+                        onClick={() => setPaymentSource('other')}
+                        className={`btn btn-sm ${paymentSource !== 'wallet' ? 'btn-primary' : 'btn-secondary'}`}
+                      >
+                        Standard (UPI / Cash / Card)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPaymentSource('wallet')}
+                        className={`btn btn-sm ${paymentSource === 'wallet' ? 'btn-primary' : 'btn-secondary'}`}
+                      >
+                        Pay with Trip Wallet
+                      </button>
+                    </div>
+
+                    {paymentSource === 'wallet' && (
+                      <div>
+                        <select
+                          className="input"
+                          value={selectedWalletId}
+                          onChange={(e) => setSelectedWalletId(e.target.value)}
+                        >
+                          {userWallets.map((w) => (
+                            <option key={w.id} value={w.id}>
+                              {w.name} ({formatCurrency(w.balance)} available)
+                            </option>
+                          ))}
+                        </select>
+                        {activeWallet && amount > Number(activeWallet.balance) && (
+                          <p className="form-error" style={{ marginTop: 6 }}>
+                            Exceeds wallet balance ({formatCurrency(activeWallet.balance)} available). Top up your wallet or use Standard payment.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Split type */}

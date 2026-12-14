@@ -4,8 +4,13 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../supabaseClient'
 import { useAuth } from '../contexts/AuthContext'
 import { getInitials, formatCurrency } from '../utils/formatters'
-import { ArrowLeft, Clock, CheckCircle2, XCircle, ImageOff, History } from 'lucide-react'
-import type { SettlementStatus } from '../types'
+import {
+  fetchUserWallets,
+  confirmSettlementWithDestination,
+  isWalletSchemaMissingError,
+} from '../utils/wallet'
+import { ArrowLeft, Clock, CheckCircle2, XCircle, ImageOff, History, Wallet, Smartphone } from 'lucide-react'
+import type { SettlementStatus, ReceiveDestination } from '../types'
 
 // ─── Status Chip (shared) ─────────────────────────────────────────────────────
 
@@ -60,14 +65,34 @@ function ConfirmDialog({
 
 export function SettlementConfirm() {
   const { id: groupId, sid } = useParams<{ id: string; sid: string }>()
-  const { user } = useAuth()
+  const { user, profile } = useAuth()
   const navigate = useNavigate()
   const qc = useQueryClient()
 
   const [showConfirmDialog, setShowConfirmDialog] = useState(false)
   const [showDisputeDialog, setShowDisputeDialog] = useState(false)
   const [isProcessing,      setIsProcessing]      = useState(false)
+  const [receiveTo,         setReceiveTo]         = useState<ReceiveDestination>('upi')
+  const [targetWalletId,    setTargetWalletId]    = useState<string>('')
   const [toast,             setToast]             = useState<{ msg: string; type: 'success' | 'error' } | null>(null)
+
+  const { data: userWallets = [] } = useQuery({
+    queryKey: ['wallets', user?.id],
+    queryFn: async () => {
+      if (!user?.id) return []
+      try {
+        return await fetchUserWallets(user.id)
+      } catch {
+        return []
+      }
+    },
+    enabled: !!user?.id,
+  })
+
+  const effectiveTargetWalletId =
+    targetWalletId ||
+    (userWallets.find((w) => w.group_id === groupId) || userWallets[0])?.id ||
+    ''
 
   const showToast = (msg: string, type: 'success' | 'error') => {
     setToast({ msg, type })
@@ -147,23 +172,47 @@ export function SettlementConfirm() {
   const handleConfirm = async () => {
     setShowConfirmDialog(false)
     setIsProcessing(true)
-    const { error } = await supabase
-      .from('settlements')
-      .update({
-        status: 'SETTLED',
-        confirmed_at: new Date().toISOString(),
+    try {
+      await confirmSettlementWithDestination({
+        settlementId: sid!,
+        receiveTo,
+        walletId: receiveTo === 'wallet' ? (effectiveTargetWalletId || null) : null,
       })
-      .eq('id', sid!)
-    setIsProcessing(false)
-    if (error) {
-      showToast('Failed to confirm: ' + error.message, 'error')
-      return
+      qc.invalidateQueries({ queryKey: ['wallets', user?.id] })
+      qc.invalidateQueries({ queryKey: ['wallet-transactions', user?.id] })
+    } catch (rpcErr: unknown) {
+      // Fallback for databases where wallet_migration.sql hasn't been applied yet
+      if (isWalletSchemaMissingError(rpcErr) && receiveTo === 'upi') {
+        const { error } = await supabase
+          .from('settlements')
+          .update({
+            status: 'SETTLED',
+            confirmed_at: new Date().toISOString(),
+          })
+          .eq('id', sid!)
+        if (error) {
+          setIsProcessing(false)
+          showToast('Failed to confirm: ' + error.message, 'error')
+          return
+        }
+      } else {
+        setIsProcessing(false)
+        showToast(rpcErr instanceof Error ? rpcErr.message : 'Failed to confirm settlement', 'error')
+        return
+      }
     }
+
+    setIsProcessing(false)
     qc.invalidateQueries({ queryKey: ['group', groupId] })
     qc.invalidateQueries({ queryKey: ['settlement', sid] })
     qc.invalidateQueries({ queryKey: ['global-notifications'] })
     qc.invalidateQueries({ queryKey: ['dashboard'] })
-    showToast('Payment confirmed! ✓ Settlement marked as settled.', 'success')
+    showToast(
+      receiveTo === 'wallet'
+        ? `Payment confirmed & ${formatCurrency(settlement.amount)} credited to your Trip Wallet!`
+        : 'Payment confirmed! ✓ Settlement marked as settled.',
+      'success'
+    )
   }
 
   // ── Not received / dispute ────────────────────────────────────────────────
@@ -207,8 +256,12 @@ export function SettlementConfirm() {
       {showConfirmDialog && (
         <ConfirmDialog
           title="Confirm receipt"
-          message={`Please confirm you received ₹${formatCurrency(settlement.amount).replace('₹','')} from ${payer?.full_name}. This will mark the settlement as Settled and update balances.`}
-          confirmLabel="Yes, I received it"
+          message={
+            receiveTo === 'wallet'
+              ? `Confirm you received ₹${formatCurrency(settlement.amount).replace('₹','')} from ${payer?.full_name}? It will be credited to your Trip Wallet and mark the settlement as Settled.`
+              : `Please confirm you received ₹${formatCurrency(settlement.amount).replace('₹','')} from ${payer?.full_name} to your UPI ID${profile?.upi_id ? ` (${profile.upi_id})` : ''}. This will mark the settlement as Settled.`
+          }
+          confirmLabel={receiveTo === 'wallet' ? 'Confirm & Credit Wallet' : 'Yes, I received it'}
           confirmStyle="btn-primary"
           onConfirm={handleConfirm}
           onCancel={() => setShowConfirmDialog(false)}
@@ -363,6 +416,7 @@ export function SettlementConfirm() {
                 <p style={{ fontWeight: 700, color: 'var(--color-success)', fontSize: 15 }}>Payment settled!</p>
                 <p className="caption" style={{ marginTop: 2 }}>
                   {isPayer ? `${payee?.full_name} confirmed receiving your payment.` : `You confirmed receiving payment from ${payer?.full_name}.`}
+                  {settlement.receive_to === 'wallet' ? ' • Credited to Trip Wallet' : settlement.receive_to === 'upi' ? ' • Received via UPI' : ''}
                 </p>
               </div>
             </div>
@@ -392,6 +446,67 @@ export function SettlementConfirm() {
         {/* ── Receiver action buttons ── */}
         {canAct && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div className="card" style={{ padding: '16px 20px' }}>
+              <p className="title-sm" style={{ marginBottom: 4 }}>Where should this money go?</p>
+              <p className="caption" style={{ marginBottom: 12 }}>
+                Choose whether to credit this repayment to your Trip Wallet or mark it received in your UPI ID.
+              </p>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <button
+                  type="button"
+                  onClick={() => setReceiveTo('upi')}
+                  className={`btn btn-sm ${receiveTo === 'upi' ? 'btn-primary' : 'btn-secondary'}`}
+                  style={{ justifyContent: 'flex-start', padding: '10px 12px', height: 'auto', textAlign: 'left' }}
+                >
+                  <Smartphone size={15} style={{ flexShrink: 0 }} />
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 600 }}>My UPI ID</div>
+                    <div style={{ fontSize: 11, opacity: 0.8 }} className="truncate">
+                      {profile?.upi_id || 'Direct bank/UPI'}
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setReceiveTo('wallet')}
+                  className={`btn btn-sm ${receiveTo === 'wallet' ? 'btn-primary' : 'btn-secondary'}`}
+                  style={{ justifyContent: 'flex-start', padding: '10px 12px', height: 'auto', textAlign: 'left' }}
+                >
+                  <Wallet size={15} style={{ flexShrink: 0 }} />
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 600 }}>Trip Wallet</div>
+                    <div style={{ fontSize: 11, opacity: 0.8 }}>
+                      Add to wallet balance
+                    </div>
+                  </div>
+                </button>
+              </div>
+
+              {receiveTo === 'wallet' && (
+                <div style={{ marginTop: 12 }}>
+                  {userWallets.length > 0 ? (
+                    <select
+                      className="input"
+                      value={effectiveTargetWalletId}
+                      onChange={(e) => setTargetWalletId(e.target.value)}
+                    >
+                      {userWallets.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name} (Current: {formatCurrency(w.balance)})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <p className="caption">
+                      A new <strong>Trip Wallet</strong> for this group will be created automatically when you confirm.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+
             <button
               onClick={() => setShowConfirmDialog(true)}
               disabled={isProcessing}
