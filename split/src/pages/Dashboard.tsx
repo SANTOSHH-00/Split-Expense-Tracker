@@ -24,6 +24,7 @@ import {
   CheckCircle2,
   RefreshCw,
   ArrowUpDown,
+  Camera,
 } from 'lucide-react'
 import type { Group, GroupCategory, SettlementStatus } from '../types'
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, ReferenceLine } from 'recharts'
@@ -131,7 +132,7 @@ function ExpensesChart({
   const hasAnyData = chartData.some((d) => d.Owed > 0 || d.Owe > 0)
 
   return (
-    <div className="card" style={{ padding: '24px', marginBottom: '30px' }}>
+    <div className="card" style={{ padding: '24px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', gap: 12, flexWrap: 'wrap' }}>
         <div>
           <h3 className="title-sm" style={{ fontSize: 16, fontWeight: 600, margin: 0 }}>Expenses Overview</h3>
@@ -794,6 +795,15 @@ export function Dashboard() {
           <div>
             <p className="caption" style={{ marginBottom: 4 }}>{getGreeting()}</p>
             <h1 className="display-lg">{profile?.full_name || 'Loading…'}</h1>
+            {!isLoading && data && (
+              <p className="body-sm text-muted" style={{ marginTop: 4 }}>
+                {totalNet > 0
+                  ? `You are owed ${formatCurrency(totalNet)} overall across ${data.groups.length} ${data.groups.length === 1 ? 'group' : 'groups'}.`
+                  : totalNet < 0
+                    ? `You owe ${formatCurrency(Math.abs(totalNet))} overall across ${data.groups.length} ${data.groups.length === 1 ? 'group' : 'groups'}.`
+                    : `All settled up across ${data.groups.length} ${data.groups.length === 1 ? 'group' : 'groups'}.`}
+              </p>
+            )}
           </div>
           <div className="page-header-actions" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             {firstOwingGroup && (
@@ -802,6 +812,10 @@ export function Dashboard() {
                 Settle Up
               </Link>
             )}
+            <Link to="/expenses/new?scan=1" className="btn btn-secondary" id="scan-receipt-home-btn">
+              <Camera size={16} />
+              Scan Receipt
+            </Link>
             <Link to="/groups/new" className="btn btn-secondary" id="create-group-btn">
               <Plus size={16} />
               New Group
@@ -868,7 +882,7 @@ export function Dashboard() {
         )}
 
         {/* Balance Summary Cards */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 16, marginBottom: 40 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 16, marginBottom: 28 }}>
           <SummaryCard
             label="You are owed"
             amount={data?.totalOwed || 0}
@@ -906,18 +920,10 @@ export function Dashboard() {
 
         {/* Dashboard 2-column Grid */}
         <div className="dashboard-grid">
-          {/* Left Column: Chart */}
-          <div className="dashboard-chart">
-            <ExpensesChart
-              monthlyChart={data?.monthlyChart || []}
-              yearlyChart={data?.yearlyChart || []}
-              thisMonthChart={data?.thisMonthChart || []}
-            />
-          </div>
-
-          {/* Left Column: Groups */}
-          <div className="dashboard-groups">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 12, flexWrap: 'wrap' }}>
+          {/* Primary Column: Groups first, then Expenses Overview Chart */}
+          <div className="dashboard-primary">
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 12, flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                 <h2 className="title-md" style={{ margin: 0 }}>
                   {searchDate ? `Active groups on ${searchDate}` : 'Your groups'}
@@ -1106,18 +1112,17 @@ export function Dashboard() {
                 </div>
               )
             })()}
+            </div>
+            {/* Expenses Overview Chart */}
+            <ExpensesChart
+              monthlyChart={data?.monthlyChart || []}
+              yearlyChart={data?.yearlyChart || []}
+              thisMonthChart={data?.thisMonthChart || []}
+            />
           </div>
 
-          {/* Right Column: Calendar + Recent Activity */}
-          <div className="dashboard-calendar" style={{ display: 'flex', flexDirection: 'column', gap: 28 }}>
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 20 }}>
-                <CalendarIcon size={18} style={{ color: 'var(--color-muted)' }} />
-                <h2 className="title-md" style={{ margin: 0 }}>Filter by Date</h2>
-              </div>
-              <Calendar groups={data?.groups || []} />
-            </div>
-
+          {/* Secondary Column: Recent Activity first, then Activity Calendar */}
+          <div className="dashboard-secondary">
             {/* Recent Activity Feed */}
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14 }}>
@@ -1194,6 +1199,14 @@ export function Dashboard() {
                   </div>
                 )}
               </div>
+            </div>
+
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14 }}>
+                <CalendarIcon size={18} style={{ color: 'var(--color-muted)' }} />
+                <h2 className="title-md" style={{ margin: 0 }}>Filter by Date</h2>
+              </div>
+              <Calendar groups={data?.groups || []} />
             </div>
           </div>
         </div>

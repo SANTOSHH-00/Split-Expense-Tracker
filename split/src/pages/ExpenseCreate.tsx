@@ -6,13 +6,24 @@ import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { supabase } from '../supabaseClient'
 import { useAuth } from '../contexts/AuthContext'
-import { ArrowLeft, Camera, AlertCircle, Wallet } from 'lucide-react'
+import { ArrowLeft, Camera, Wallet, Sparkles, KeyRound } from 'lucide-react'
 import { todayISO, formatCurrency } from '../utils/formatters'
 import {
   splitEqually, splitExact, splitByPercentage, splitByShares,
   validateExactSplit, validatePercentageSplit
 } from '../utils/splitting'
 import { fetchUserWallets, spendFromWalletForExpense } from '../utils/wallet'
+import {
+  scanReceiptImage,
+  getActiveOCRConfig,
+  getDemoReceipt,
+  saveStoredKey,
+  saveStoredProvider,
+  PROVIDER_META,
+  type AIProvider,
+  type ScannedBill,
+  type ScannedBillItem,
+} from '../utils/ocr'
 import type { SplitMechanism, GroupMember, PaymentSource } from '../types'
 
 const schema = z.object({
@@ -32,20 +43,6 @@ interface ParticipantSplit {
   value: number
 }
 
-interface ScannedBillItem {
-  name: string
-  quantity: number
-  unitPrice: number
-  total: number
-}
-
-interface ScannedBill {
-  merchant: string
-  items: ScannedBillItem[]
-  tax: number
-  grandTotal: number
-}
-
 export function ExpenseCreate() {
   const { id: routeGroupId } = useParams<{ id: string }>()
   const { user } = useAuth()
@@ -63,10 +60,15 @@ export function ExpenseCreate() {
   const [selectedWalletId, setSelectedWalletId] = useState<string>('')
 
   // Bill scanner states
-  const [showScanner, setShowScanner] = useState(false)
+  const [showScanner, setShowScanner] = useState(() => searchParams.get('scan') === '1')
   const [scanLoading, setScanLoading] = useState(false)
   const [scannedBill, setScannedBill] = useState<ScannedBill | null>(null)
   const [scanError, setScanError] = useState('')
+  const [scanPreviewUrl, setScanPreviewUrl] = useState<string | null>(null)
+  const [scanProviderUsed, setScanProviderUsed] = useState<string>('')
+  const [quickProvider, setQuickProvider] = useState<AIProvider>(() => getActiveOCRConfig().provider)
+  const [quickApiKey, setQuickApiKey] = useState('')
+  const [, setConfigVersion] = useState(0)
   const [itemShares, setItemShares] = useState<Record<number, string[]>>({})
   const [appliedItems, setAppliedItems] = useState<ScannedBillItem[] | null>(null)
 
@@ -294,68 +296,44 @@ export function ExpenseCreate() {
     setSplitError('')
   }
 
-  const fileToBase64 = (file: File): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader()
-      reader.readAsDataURL(file)
-      reader.onload = () => {
-        const base64String = (reader.result as string).split(',')[1]
-        resolve(base64String)
-      }
-      reader.onerror = (error) => reject(error)
+  const initSharesForBill = (bill: ScannedBill) => {
+    const initialShares: Record<number, string[]> = {}
+    const allUserIds = members.map(m => m.user_id)
+    bill.items.forEach((_, idx: number) => {
+      initialShares[idx] = [...allUserIds]
     })
+    setItemShares(initialShares)
   }
 
   const handleBillUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
 
+    if (scanPreviewUrl) URL.revokeObjectURL(scanPreviewUrl)
+    setScanPreviewUrl(URL.createObjectURL(file))
+
     setScanLoading(true)
     setScanError('')
     setScannedBill(null)
 
-    const apiKey = localStorage.getItem('money_split_groq_api_key')
-    if (!apiKey) {
-      // Mock billing data
+    const ocrConfig = getActiveOCRConfig()
+    if (!ocrConfig.apiKey) {
+      // Demo fallback when no AI API key is configured
       setTimeout(() => {
-        const demo = {
-          merchant: "Dominos Pizza",
-          items: [
-            { name: "Veg Margherita Pizza", quantity: 2, unitPrice: 199, total: 398 },
-            { name: "Double Cheese Margherita", quantity: 1, unitPrice: 339, total: 339 },
-            { name: "Coca Cola Bottle", quantity: 3, unitPrice: 40, total: 120 },
-            { name: "Garlic Breadsticks", quantity: 1, unitPrice: 139, total: 139 }
-          ],
-          tax: 48,
-          grandTotal: 1044
-        }
+        const demo = getDemoReceipt()
         setScannedBill(demo)
-        // Default everyone to share all items
-        const initialShares: Record<number, string[]> = {}
-        const allUserIds = members.map(m => m.user_id)
-        demo.items.forEach((_, idx: number) => {
-          initialShares[idx] = [...allUserIds]
-        })
-        setItemShares(initialShares)
+        setScanProviderUsed('Demo')
+        initSharesForBill(demo)
         setScanLoading(false)
-      }, 1500)
+      }, 900)
       return
     }
 
     try {
-      const base64 = await fileToBase64(file)
-      const data = await scanReceiptWithGroq(base64, file.type, apiKey)
-      if (data && data.items) {
-        setScannedBill(data)
-        const initialShares: Record<number, string[]> = {}
-        const allUserIds = members.map(m => m.user_id)
-        data.items.forEach((_: ScannedBillItem, idx: number) => {
-          initialShares[idx] = [...allUserIds]
-        })
-        setItemShares(initialShares)
-      } else {
-        throw new Error("Invalid bill data structure returned from AI.")
-      }
+      const { bill, provider } = await scanReceiptImage(file)
+      setScannedBill(bill)
+      setScanProviderUsed(PROVIDER_META[provider].shortName)
+      initSharesForBill(bill)
     } catch (err: unknown) {
       setScanError(err instanceof Error ? err.message : 'Failed to scan bill')
     } finally {
@@ -363,42 +341,13 @@ export function ExpenseCreate() {
     }
   }
 
-  const scanReceiptWithGroq = async (base64Image: string, mimeType: string, apiKey: string) => {
-    const url = 'https://api.groq.com/openai/v1/chat/completions';
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${apiKey}`
-      },
-      body: JSON.stringify({
-        model: 'meta-llama/llama-4-scout-17b-16e-instruct',
-        messages: [
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'text',
-                text: "Analyze this receipt image. Extract all items (name, quantity, unit price, total price), subtotal, tax/gst, and grand total. Return ONLY a JSON object: {\"merchant\": \"\", \"items\": [{\"name\": \"\", \"quantity\": 1, \"unitPrice\": 0.0, \"total\": 0.0}], \"tax\": 0.0, \"grandTotal\": 0.0}."
-              },
-              {
-                type: 'image_url',
-                image_url: {
-                  url: `data:${mimeType};base64,${base64Image}`
-                }
-              }
-            ]
-          }
-        ],
-        response_format: { type: 'json_object' }
-      })
-    });
-    if (!response.ok) {
-      throw new Error(await response.text());
-    }
-    const result = await response.json();
-    const content = result.choices?.[0]?.message?.content;
-    return JSON.parse(content);
+  const handleQuickSaveKey = () => {
+    if (!quickApiKey.trim()) return
+    saveStoredProvider(quickProvider)
+    saveStoredKey(quickProvider, quickApiKey)
+    setQuickApiKey('')
+    setConfigVersion(v => v + 1)
+    setScanError('')
   }
 
   const toggleItemShare = (itemIdx: number, userId: string) => {
@@ -477,6 +426,9 @@ export function ExpenseCreate() {
     setValue('amount', scannedBill.grandTotal)
     setValue('description', scannedBill.merchant || 'Scanned Bill')
     setValue('split_type', 'exact')
+    if (scannedBill.date) {
+      setValue('date', scannedBill.date)
+    }
 
     // Update participants state
     setParticipants(prev => prev.map(p => ({
@@ -781,7 +733,9 @@ export function ExpenseCreate() {
         </form>
       </div>
 
-      {showScanner && (
+      {showScanner && (() => {
+        const ocrConfig = getActiveOCRConfig()
+        return (
         <div style={{
           position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
           background: 'rgba(0,0,0,0.6)', backdropFilter: 'blur(4px)',
@@ -789,16 +743,26 @@ export function ExpenseCreate() {
           zIndex: 1000, padding: 16, overflowY: 'auto'
         }}>
           <div className="card" style={{
-            width: '100%', maxWidth: 640, maxHeight: '90vh',
+            width: '100%', maxWidth: 660, maxHeight: '90vh',
             display: 'flex', flexDirection: 'column', padding: 24,
             overflowY: 'auto', background: 'var(--color-canvas)',
             border: '1px solid var(--color-hairline)'
           }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 18 }}>
-              <h3 className="title-md">Scan Bill / Receipt</h3>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <Sparkles size={18} style={{ color: 'var(--color-primary)' }} />
+                <h3 className="title-md" style={{ margin: 0 }}>AI Receipt OCR</h3>
+                <span className="badge" style={{
+                  fontSize: 11,
+                  background: ocrConfig.apiKey ? 'var(--color-success-bg)' : 'var(--color-canvas-soft-2)',
+                  color: ocrConfig.apiKey ? 'var(--color-success)' : 'var(--color-muted)',
+                }}>
+                  {ocrConfig.apiKey ? `${PROVIDER_META[ocrConfig.provider].shortName} Ready` : 'Demo Mode'}
+                </span>
+              </div>
               <button
                 type="button"
-                onClick={() => { setShowScanner(false); setScannedBill(null); }}
+                onClick={() => { setShowScanner(false); setScannedBill(null); setScanError('') }}
                 className="btn btn-ghost btn-sm"
                 style={{ fontSize: 18 }}
               >
@@ -806,19 +770,52 @@ export function ExpenseCreate() {
               </button>
             </div>
 
-            {/* API Warning if missing */}
-            {!localStorage.getItem('money_split_groq_api_key') && !scannedBill && (
+            {/* Inline API Key Setup if missing */}
+            {!ocrConfig.apiKey && !scannedBill && (
               <div style={{
-                background: 'rgba(245,78,0,0.06)', border: '1px dashed var(--color-primary)',
-                padding: '12px 16px', borderRadius: 'var(--radius-md)', marginBottom: 16,
-                display: 'flex', gap: 10, alignItems: 'flex-start'
+                background: 'var(--color-canvas-soft-2)', border: '1px dashed var(--color-hairline-strong)',
+                padding: '14px 16px', borderRadius: 'var(--radius-md)', marginBottom: 16,
               }}>
-                <AlertCircle size={18} color="var(--color-primary)" style={{ flexShrink: 0, marginTop: 2 }} />
-                <div>
-                  <p style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-ink)' }}>Demo Mode Enabled</p>
-                  <p style={{ fontSize: 12, color: 'var(--color-muted)', marginTop: 2 }}>
-                    To scan real bills using AI, add a Groq API Key in Settings. For now, you can upload any image to test the parser with a demo receipt!
-                  </p>
+                <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start', marginBottom: 10 }}>
+                  <KeyRound size={16} style={{ color: 'var(--color-primary)', flexShrink: 0, marginTop: 2 }} />
+                  <div>
+                    <p style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-ink)' }}>
+                      Add an AI API Key for real receipt OCR (or upload any image for Demo Mode)
+                    </p>
+                    <p style={{ fontSize: 12, color: 'var(--color-muted)', marginTop: 2 }}>
+                      Supports Google Gemini (free tier), Groq, or OpenAI. Saved locally in your browser.
+                    </p>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <select
+                    className="input"
+                    value={quickProvider}
+                    onChange={e => setQuickProvider(e.target.value as AIProvider)}
+                    style={{ width: 150, height: 34, fontSize: 12 }}
+                  >
+                    <option value="gemini">Gemini (Free)</option>
+                    <option value="groq">Groq (Free)</option>
+                    <option value="grok">xAI Grok</option>
+                    <option value="openai">OpenAI</option>
+                  </select>
+                  <input
+                    type="password"
+                    className="input mono"
+                    placeholder={PROVIDER_META[quickProvider].placeholder}
+                    value={quickApiKey}
+                    onChange={e => setQuickApiKey(e.target.value)}
+                    style={{ flex: 1, minWidth: 160, height: 34, fontSize: 12 }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={handleQuickSaveKey}
+                    disabled={!quickApiKey.trim()}
+                    style={{ height: 34 }}
+                  >
+                    Save Key
+                  </button>
                 </div>
               </div>
             )}
@@ -858,8 +855,8 @@ export function ExpenseCreate() {
                   animation: 'spin 1s linear infinite', margin: '0 auto 16px'
                 }} />
                 <p style={{ fontSize: 14, fontWeight: 500, color: 'var(--color-ink)' }}>
-                  {localStorage.getItem('money_split_groq_api_key')
-                    ? 'AI is reading your bill items…'
+                  {ocrConfig.apiKey
+                    ? `${PROVIDER_META[ocrConfig.provider].shortName} AI is reading your bill items…`
                     : 'Loading demo receipt table…'}
                 </p>
               </div>
@@ -868,15 +865,33 @@ export function ExpenseCreate() {
             {/* Scanned Items Table & Split Allocator */}
             {scannedBill && (
               <div>
-                <div style={{ marginBottom: 16 }}>
-                  <p className="caption">Merchant / Shop</p>
-                  <input
-                    type="text"
-                    className="input"
-                    value={scannedBill.merchant}
-                    onChange={e => setScannedBill({ ...scannedBill, merchant: e.target.value })}
-                    style={{ fontSize: 16, fontWeight: 600, marginTop: 4 }}
-                  />
+                <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start', marginBottom: 16, flexWrap: 'wrap' }}>
+                  {scanPreviewUrl && (
+                    <img
+                      src={scanPreviewUrl}
+                      alt="Uploaded receipt"
+                      style={{
+                        width: 76, height: 96, objectFit: 'cover',
+                        borderRadius: 'var(--radius-md)', border: '1px solid var(--color-hairline)',
+                        flexShrink: 0,
+                      }}
+                    />
+                  )}
+                  <div style={{ flex: 1, minWidth: 200 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <p className="caption">Merchant / Shop</p>
+                      {scanProviderUsed && (
+                        <span className="caption" style={{ fontSize: 11 }}>Extracted via {scanProviderUsed}</span>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      className="input"
+                      value={scannedBill.merchant}
+                      onChange={e => setScannedBill({ ...scannedBill, merchant: e.target.value })}
+                      style={{ fontSize: 16, fontWeight: 600, marginTop: 4 }}
+                    />
+                  </div>
                 </div>
 
                 <p className="form-label" style={{ marginBottom: 10 }}>Select who shared each item:</p>
@@ -890,8 +905,8 @@ export function ExpenseCreate() {
                         borderRadius: 'var(--radius-md)', padding: 14,
                         background: 'var(--color-surface-card)'
                       }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 10 }}>
-                          <div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 10, gap: 10 }}>
+                          <div style={{ flex: 1, minWidth: 0 }}>
                             <p style={{ fontSize: 14, fontWeight: 600, color: 'var(--color-ink)' }}>{item.name}</p>
                             <p className="caption">Qty: {item.quantity} × ₹{item.unitPrice}</p>
                           </div>
@@ -913,9 +928,9 @@ export function ExpenseCreate() {
                                 style={{
                                   padding: '6px 12px', borderRadius: 20,
                                   fontSize: 12, fontWeight: 600, cursor: 'pointer',
-                                  border: isShared ? 'none' : '1px solid var(--color-hairline)',
+                                  border: isShared ? '1px solid var(--color-primary)' : '1px solid var(--color-hairline)',
                                   background: isShared ? 'var(--color-primary)' : 'transparent',
-                                  color: isShared ? '#ffffff' : 'var(--color-muted)',
+                                  color: isShared ? 'var(--color-on-primary)' : 'var(--color-muted)',
                                   transition: 'all 120ms'
                                 }}
                               >
@@ -949,7 +964,7 @@ export function ExpenseCreate() {
                 <div style={{ display: 'flex', gap: 12 }}>
                   <button
                     type="button"
-                    onClick={() => setScannedBill(null)}
+                    onClick={() => { setScannedBill(null); setScanError('') }}
                     className="btn btn-secondary"
                   >
                     Rescan
@@ -977,7 +992,8 @@ export function ExpenseCreate() {
             )}
           </div>
         </div>
-      )}
+        )
+      })()}
     </div>
   )
 }

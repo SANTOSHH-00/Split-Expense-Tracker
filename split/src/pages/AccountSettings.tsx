@@ -6,7 +6,16 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { supabase } from '../supabaseClient'
 import { useAuth } from '../contexts/AuthContext'
 import { getInitials } from '../utils/formatters'
-import { UserCircle2, Sun, Moon } from 'lucide-react'
+import { UserCircle2, Sun, Moon, Sparkles, Eye, EyeOff, CheckCircle2, AlertCircle, ExternalLink, HelpCircle } from 'lucide-react'
+import {
+  type AIProvider,
+  PROVIDER_META,
+  getActiveOCRConfig,
+  getStoredKey,
+  saveStoredKey,
+  saveStoredProvider,
+  testAiConnection,
+} from '../utils/ocr'
 
 const profileSchema = z.object({
   full_name: z.string().min(2, 'Name must be at least 2 characters').max(80),
@@ -26,7 +35,13 @@ export function AccountSettings() {
   const qc = useQueryClient()
   const [toast, setToast] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
-  const [groqKey, setGroqKey] = useState(() => localStorage.getItem('money_split_groq_api_key') || '')
+  const activeConfig = getActiveOCRConfig()
+  const [aiProvider, setAiProvider] = useState<AIProvider>(activeConfig.provider)
+  const [aiKey, setAiKey] = useState(() => getStoredKey(activeConfig.provider))
+  const [showAiKey, setShowAiKey] = useState(false)
+  const [testingKey, setTestingKey] = useState(false)
+  const [keyTestResult, setKeyTestResult] = useState<{ ok: boolean; msg: string } | null>(null)
+  const [showKeyGuide, setShowKeyGuide] = useState(false)
 
   const showToast = (msg: string) => {
     setToast(msg)
@@ -90,10 +105,33 @@ export function AccountSettings() {
     showToast('Password changed')
   }
 
-  const saveGroqKey = (key: string) => {
-    localStorage.setItem('money_split_groq_api_key', key.trim())
-    setGroqKey(key.trim())
-    showToast('Groq API key saved')
+  const handleProviderChange = (nextProvider: AIProvider) => {
+    setAiProvider(nextProvider)
+    setAiKey(getStoredKey(nextProvider))
+    setKeyTestResult(null)
+    saveStoredProvider(nextProvider)
+  }
+
+  const handleSaveAiKey = () => {
+    saveStoredProvider(aiProvider)
+    saveStoredKey(aiProvider, aiKey)
+    setAiKey(aiKey.trim())
+    setKeyTestResult(null)
+    showToast(`${PROVIDER_META[aiProvider].shortName} API key saved`)
+  }
+
+  const handleTestAiKey = async () => {
+    const keyToTest = aiKey.trim() || (activeConfig.provider === aiProvider ? activeConfig.apiKey : '')
+    setTestingKey(true)
+    setKeyTestResult(null)
+    try {
+      await testAiConnection(aiProvider, keyToTest)
+      setKeyTestResult({ ok: true, msg: `${PROVIDER_META[aiProvider].shortName} key verified and ready for OCR!` })
+    } catch (err) {
+      setKeyTestResult({ ok: false, msg: err instanceof Error ? err.message : 'Verification failed' })
+    } finally {
+      setTestingKey(false)
+    }
   }
 
   return (
@@ -179,30 +217,166 @@ export function AccountSettings() {
             </div>
           </div>
 
-          {/* Right Column: Appearance & Session */}
+          {/* Right Column: AI OCR, Appearance & Session */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-            {/* Groq API Key */}
+            {/* AI Receipt OCR Key */}
             <div className="card">
-              <h2 className="title-sm" style={{ marginBottom: 4 }}>Groq API Key</h2>
-              <p className="body-sm text-muted" style={{ marginBottom: 16 }}>
-                Add your Groq API key to scan receipts and bills using AI. Key is stored locally in your browser.
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <Sparkles size={16} style={{ color: 'var(--color-primary)' }} />
+                  <h2 className="title-sm" style={{ margin: 0 }}>AI Receipt OCR</h2>
+                </div>
+                <span className="badge" style={{
+                  fontSize: 11,
+                  background: activeConfig.source !== 'none' ? 'var(--color-success-bg)' : 'var(--color-canvas-soft-2)',
+                  color: activeConfig.source !== 'none' ? 'var(--color-success)' : 'var(--color-muted)',
+                }}>
+                  {activeConfig.source === 'browser'
+                    ? `${PROVIDER_META[activeConfig.provider].shortName} · Browser`
+                    : activeConfig.source === 'env'
+                      ? `${PROVIDER_META[activeConfig.provider].shortName} · .env`
+                      : 'Demo Mode'}
+                </span>
+              </div>
+              <p className="body-sm text-muted" style={{ marginBottom: 14 }}>
+                Connect any AI vision API key to automatically extract items, prices, and tax from uploaded receipt photos. Keys stay locally in your browser.
               </p>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input
-                  type="password"
-                  className="input mono"
-                  placeholder="gsk_..."
-                  value={groqKey}
-                  onChange={e => setGroqKey(e.target.value)}
-                />
+
+              <div style={{ marginBottom: 12 }}>
+                <label className="form-label" htmlFor="ai-provider-select">AI Provider</label>
+                <select
+                  id="ai-provider-select"
+                  className="input"
+                  value={aiProvider}
+                  onChange={e => handleProviderChange(e.target.value as AIProvider)}
+                >
+                  {(Object.keys(PROVIDER_META) as AIProvider[]).map(p => (
+                    <option key={p} value={p}>{PROVIDER_META[p].label}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div style={{ marginBottom: 12 }}>
+                <label className="form-label" htmlFor="ai-api-key-input">
+                  {PROVIDER_META[aiProvider].shortName} API Key
+                </label>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <div style={{ position: 'relative', flex: 1 }}>
+                    <input
+                      id="ai-api-key-input"
+                      type={showAiKey ? 'text' : 'password'}
+                      className="input mono"
+                      placeholder={PROVIDER_META[aiProvider].placeholder}
+                      value={aiKey}
+                      onChange={e => { setAiKey(e.target.value); setKeyTestResult(null) }}
+                      style={{ paddingRight: 36 }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowAiKey(v => !v)}
+                      aria-label={showAiKey ? 'Hide API key' : 'Show API key'}
+                      style={{
+                        position: 'absolute', right: 8, top: '50%', transform: 'translateY(-50%)',
+                        background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-muted)',
+                        display: 'flex', alignItems: 'center', padding: 4,
+                      }}
+                    >
+                      {showAiKey ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={handleSaveAiKey}
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={handleTestAiKey}
+                    disabled={testingKey}
+                  >
+                    {testingKey ? 'Testing…' : 'Test Connection'}
+                  </button>
+                  {aiKey && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ color: 'var(--color-error)' }}
+                      onClick={() => {
+                        setAiKey('')
+                        saveStoredKey(aiProvider, '')
+                        setKeyTestResult(null)
+                        showToast('API key cleared')
+                      }}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
                 <button
                   type="button"
-                  className="btn btn-secondary"
-                  onClick={() => saveGroqKey(groqKey)}
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setShowKeyGuide(v => !v)}
+                  style={{ fontSize: 12 }}
                 >
-                  Save
+                  <HelpCircle size={13} />
+                  {showKeyGuide ? 'Hide guide' : 'How to get a key?'}
                 </button>
               </div>
+
+              {keyTestResult && (
+                <div style={{
+                  marginTop: 12,
+                  padding: '10px 12px',
+                  borderRadius: 'var(--radius-sm)',
+                  background: keyTestResult.ok ? 'var(--color-success-bg)' : 'var(--color-error-bg)',
+                  color: keyTestResult.ok ? 'var(--color-success)' : 'var(--color-error)',
+                  fontSize: 12,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                }}>
+                  {keyTestResult.ok ? <CheckCircle2 size={15} /> : <AlertCircle size={15} />}
+                  <span>{keyTestResult.msg}</span>
+                </div>
+              )}
+
+              {showKeyGuide && (
+                <div style={{
+                  marginTop: 14,
+                  padding: '12px 14px',
+                  borderRadius: 'var(--radius-md)',
+                  background: 'var(--color-canvas-soft-2)',
+                  border: '1px solid var(--color-hairline)',
+                  fontSize: 12,
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                    <span style={{ fontWeight: 600, color: 'var(--color-ink)' }}>
+                      Getting a {PROVIDER_META[aiProvider].shortName} API Key
+                    </span>
+                    <a
+                      href={PROVIDER_META[aiProvider].docsUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--color-primary)', fontWeight: 500, textDecoration: 'none' }}
+                    >
+                      Open Console <ExternalLink size={12} />
+                    </a>
+                  </div>
+                  <ol style={{ paddingLeft: 16, margin: 0, display: 'flex', flexDirection: 'column', gap: 4, color: 'var(--color-body)' }}>
+                    {PROVIDER_META[aiProvider].steps.map((step, idx) => (
+                      <li key={idx}>{step}</li>
+                    ))}
+                  </ol>
+                </div>
+              )}
             </div>
 
             {/* Appearance */}

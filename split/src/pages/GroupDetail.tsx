@@ -5,7 +5,7 @@ import { supabase } from '../supabaseClient'
 import { useAuth } from '../contexts/AuthContext'
 import { formatCurrency, getInitials, getBalanceClass } from '../utils/formatters'
 import { computeNetBalances, simplifyDebts } from '../utils/simplification'
-import { Plus, Settings, ArrowLeft, ArrowRight, Users, Clock, History, Download, Search, X } from 'lucide-react'
+import { Plus, ArrowLeft, ArrowRight, Users, Clock, History, Download, Search, X, Camera } from 'lucide-react'
 import type { Expense, GroupMember, Settlement, SimplifiedTransaction } from '../types'
 import type { NetBalance } from '../utils/simplification'
 
@@ -136,8 +136,8 @@ export function GroupDetail() {
           </div>
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
             <Link to={`/groups/${id}/settings`} className="btn btn-secondary btn-sm" id="group-settings-btn">
-              <Settings size={14} />
-              Settings
+              <Users size={14} />
+              {group.created_by === user?.id ? `Manage Members (${members.length})` : `Members (${members.length})`}
             </Link>
             {expenses.length > 0 && (
               <button onClick={handleExportCSV} className="btn btn-secondary btn-sm" id="export-csv-btn" title="Export expenses to CSV">
@@ -147,6 +147,10 @@ export function GroupDetail() {
             )}
             <Link to={`/groups/${id}/import`} className="btn btn-secondary btn-sm" id="import-csv-btn">
               Import CSV
+            </Link>
+            <Link to={`/groups/${id}/expenses/new?scan=1`} className="btn btn-secondary btn-sm" id="scan-receipt-btn">
+              <Camera size={14} />
+              Scan Receipt
             </Link>
             <Link to={`/groups/${id}/expenses/new`} className="btn btn-primary" id="add-expense-btn">
               <Plus size={16} />

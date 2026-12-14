@@ -26,7 +26,7 @@ import { InviteAccept } from './pages/InviteAccept'
 import { ImportCSV } from './pages/ImportCSV'
 import { Help } from './pages/Help'
 import { WalletPage } from './pages/Wallet'
-import { getInitials, formatDate } from './utils/formatters'
+import { getInitials } from './utils/formatters'
 import {
   LayoutDashboard,
   Settings,
@@ -41,6 +41,11 @@ import {
   HelpCircle,
   ChevronRight,
   Filter,
+  Camera,
+  Receipt,
+  Plane,
+  Heart,
+  Users,
 } from 'lucide-react'
 
 const queryClient = new QueryClient({
@@ -61,32 +66,17 @@ function getLocalDateString(dateStr: string) {
   return `${yyyy}-${mm}-${dd}`
 }
 
-function getLocalTodayString() {
-  const d = new Date()
-  const yyyy = d.getFullYear()
-  const mm = String(d.getMonth() + 1).padStart(2, '0')
-  const dd = String(d.getDate()).padStart(2, '0')
-  return `${yyyy}-${mm}-${dd}`
-}
-
-function getLocalYesterdayString() {
-  const d = new Date()
-  d.setDate(d.getDate() - 1)
-  const yyyy = d.getFullYear()
-  const mm = String(d.getMonth() + 1).padStart(2, '0')
-  const dd = String(d.getDate()).padStart(2, '0')
-  return `${yyyy}-${mm}-${dd}`
-}
-
-function getGroupDateHeader(dateStr: string) {
-  const localDate = getLocalDateString(dateStr)
-  if (localDate === getLocalTodayString()) {
-    return 'Today'
+function getSidebarGroupIcon(category?: string) {
+  switch (category) {
+    case 'home':
+      return <Home size={14} style={{ flexShrink: 0, opacity: 0.7 }} />
+    case 'trip':
+      return <Plane size={14} style={{ flexShrink: 0, opacity: 0.7 }} />
+    case 'couple':
+      return <Heart size={14} style={{ flexShrink: 0, opacity: 0.7 }} />
+    default:
+      return <Users size={14} style={{ flexShrink: 0, opacity: 0.7 }} />
   }
-  if (localDate === getLocalYesterdayString()) {
-    return 'Yesterday'
-  }
-  return formatDate(dateStr)
 }
 
 // ─── Sidebar Navigation ────────────────────────────────────────────────────────
@@ -103,11 +93,11 @@ function Sidebar({ onCollapse }: { onCollapse: () => void }) {
       if (!profile?.id) return []
       const { data } = await supabase
         .from('group_members')
-        .select('groups(id, name, created_at)')
+        .select('groups(id, name, group_type, created_at, updated_at)')
         .eq('user_id', profile.id)
       return (data || [])
-        .map((r) => r.groups as unknown as { id: string; name: string; created_at: string } | null)
-        .filter((g): g is { id: string; name: string; created_at: string } => g !== null)
+        .map((r) => r.groups as unknown as { id: string; name: string; group_type?: string; created_at: string; updated_at?: string } | null)
+        .filter((g): g is { id: string; name: string; group_type?: string; created_at: string; updated_at?: string } => g !== null)
     },
     enabled: !!profile?.id,
   })
@@ -117,20 +107,10 @@ function Sidebar({ onCollapse }: { onCollapse: () => void }) {
     ? groups.filter((g) => getLocalDateString(g.created_at) === searchDate)
     : groups
 
-  // Sort groups by creation date descending
+  // Sort groups by most recently updated descending
   const sortedGroups = [...filteredGroups].sort(
-    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    (a, b) => new Date(b.updated_at || b.created_at).getTime() - new Date(a.updated_at || a.created_at).getTime()
   )
-
-  // Group the groups by date header label
-  const grouped: { [key: string]: typeof groups } = {}
-  sortedGroups.forEach((g) => {
-    const header = getGroupDateHeader(g.created_at)
-    if (!grouped[header]) {
-      grouped[header] = []
-    }
-    grouped[header].push(g)
-  })
 
   return (
     <aside className="sidebar">
@@ -162,6 +142,7 @@ function Sidebar({ onCollapse }: { onCollapse: () => void }) {
       </div>
 
       <nav className="sidebar-nav">
+        <div className="nav-section-label" style={{ marginTop: 4 }}>Workspace</div>
         <NavLink to="/dashboard" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
           <LayoutDashboard size={16} />
           Dashboard
@@ -170,9 +151,13 @@ function Sidebar({ onCollapse }: { onCollapse: () => void }) {
           <Wallet size={16} />
           Trip Wallet
         </NavLink>
-        <NavLink to="/groups/new" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
-          <Plus size={16} />
-          New Group
+        <NavLink to="/expenses/new?scan=1" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+          <Camera size={16} />
+          Scan Receipt
+        </NavLink>
+        <NavLink to="/expenses/new" end className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+          <Receipt size={16} />
+          Add Expense
         </NavLink>
 
         {/* Date Filter Status */}
@@ -185,7 +170,7 @@ function Sidebar({ onCollapse }: { onCollapse: () => void }) {
             background: 'var(--color-canvas-soft-2)',
             border: '1px solid var(--color-hairline)',
             borderRadius: 'var(--radius-sm)',
-            margin: '8px 24px 12px 24px',
+            margin: '8px 24px 8px 24px',
           }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
               <Filter size={12} style={{ color: 'var(--color-success)', flexShrink: 0 }} />
@@ -214,34 +199,63 @@ function Sidebar({ onCollapse }: { onCollapse: () => void }) {
           </div>
         )}
 
-        {/* Render Grouped Groups */}
-        {Object.keys(grouped).length > 0 ? (
-          Object.entries(grouped).map(([dateHeader, groupList]) => (
-            <div key={dateHeader} style={{ marginBottom: 14 }}>
-              <div className="nav-section-label" style={{ marginTop: 0, marginBottom: 4 }}>
-                {dateHeader}
-              </div>
-              {groupList.map((g) => (
-                <NavLink
-                  key={g.id}
-                  to={`/groups/${g.id}`}
-                  className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
-                >
-                  <span className="truncate" style={{ flex: 1 }}>{g.name}</span>
-                </NavLink>
-              ))}
-            </div>
-          ))
+        {/* Groups Section */}
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          paddingRight: 16,
+          marginTop: 12,
+        }}>
+          <div className="nav-section-label" style={{ margin: 0 }}>Groups</div>
+          <NavLink
+            to="/groups/new"
+            title="Create new group"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 3,
+              fontSize: 11,
+              fontWeight: 600,
+              color: 'var(--color-muted)',
+              textDecoration: 'none',
+              padding: '3px 7px',
+              borderRadius: 'var(--radius-sm)',
+              border: '1px solid var(--color-hairline)',
+            }}
+          >
+            <Plus size={11} />
+            New
+          </NavLink>
+        </div>
+
+        {sortedGroups.length > 0 ? (
+          <div style={{ marginTop: 4, marginBottom: 8 }}>
+            {sortedGroups.map((g) => (
+              <NavLink
+                key={g.id}
+                to={`/groups/${g.id}`}
+                className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+              >
+                {getSidebarGroupIcon(g.group_type)}
+                <span className="truncate" style={{ flex: 1 }}>{g.name}</span>
+              </NavLink>
+            ))}
+          </div>
         ) : (
-          <div style={{ padding: '12px 24px', color: 'var(--color-muted)', fontSize: 12, textAlign: 'left' }}>
+          <div style={{ padding: '10px 24px', color: 'var(--color-muted)', fontSize: 12, textAlign: 'left' }}>
             {searchDate ? 'No groups on this date' : 'No groups yet'}
           </div>
         )}
 
-        <div className="nav-section-label" style={{ marginTop: 8 }}>Account</div>
+        <div className="nav-section-label" style={{ marginTop: 8 }}>Preferences</div>
         <NavLink to="/account" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
           <Settings size={16} />
-          Settings
+          Settings & AI OCR
+        </NavLink>
+        <NavLink to="/help" className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}>
+          <HelpCircle size={16} />
+          Help
         </NavLink>
       </nav>
 
@@ -328,9 +342,13 @@ function MobileBottomNav() {
         <Home size={20} />
         Home
       </NavLink>
-      <NavLink to="/groups/new" className={({ isActive }) => `mobile-nav-item ${isActive ? 'active' : ''}`}>
-        <Plus size={20} />
-        New
+      <NavLink to="/expenses/new?scan=1" className={({ isActive }) => `mobile-nav-item ${isActive ? 'active' : ''}`}>
+        <Camera size={20} />
+        Scan
+      </NavLink>
+      <NavLink to="/wallet" className={({ isActive }) => `mobile-nav-item ${isActive ? 'active' : ''}`}>
+        <Wallet size={20} />
+        Wallet
       </NavLink>
       <NavLink to="/account" className={({ isActive }) => `mobile-nav-item ${isActive ? 'active' : ''}`}>
         <UserCircle2 size={20} />

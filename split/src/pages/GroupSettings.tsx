@@ -4,8 +4,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../supabaseClient'
 import { useAuth } from '../contexts/AuthContext'
 import { getInitials, formatDate } from '../utils/formatters'
-import { ArrowLeft, Plus, X, Trash2, UserMinus, Mail, AlertTriangle, Copy, Bell } from 'lucide-react'
-import type { GroupMember, GroupInvite } from '../types'
+import { ArrowLeft, Plus, X, Trash2, UserMinus, UserPlus, Search, Shield, Mail, AlertTriangle, Copy, Bell, Check } from 'lucide-react'
+import type { GroupMember, GroupInvite, GroupCategory } from '../types'
 import { createAndDispatchGroupInvite, buildInviteMailtoHref } from '../utils/invites'
 
 export function GroupSettings() {
@@ -17,6 +17,14 @@ export function GroupSettings() {
   const [emailError, setEmailError] = useState('')
   const [inviting, setInviting] = useState(false)
   const [toast, setToast] = useState('')
+  const [memberSearch, setMemberSearch] = useState('')
+  const [addingUserId, setAddingUserId] = useState<string | null>(null)
+  const [removingMemberId, setRemovingMemberId] = useState<string | null>(null)
+  const [memberError, setMemberError] = useState('')
+  const [groupNameInput, setGroupNameInput] = useState('')
+  const [groupCategoryInput, setGroupCategoryInput] = useState<GroupCategory>('other')
+  const [savingGroup, setSavingGroup] = useState(false)
+  const [groupInitId, setGroupInitId] = useState<string | null>(null)
 
   const showToast = (msg: string) => {
     setToast(msg)
@@ -54,6 +62,74 @@ export function GroupSettings() {
   })
 
   const isCreator = data?.group?.created_by === user?.id
+
+  // Sync group name/category inputs when group loads
+  if (data?.group && groupInitId !== data.group.id) {
+    setGroupInitId(data.group.id)
+    setGroupNameInput(data.group.name || '')
+    setGroupCategoryInput((data.group.group_type as GroupCategory) || 'other')
+  }
+
+  // Admin: search registered users to add directly
+  const { data: searchResults = [], isFetching: searchingUsers } = useQuery({
+    queryKey: ['admin-user-search', memberSearch.trim()],
+    queryFn: async () => {
+      const q = memberSearch.trim()
+      if (q.length < 2) return []
+      const { data: usersData, error } = await supabase
+        .from('users')
+        .select('id, email, full_name')
+        .or(`full_name.ilike.%${q}%,email.ilike.%${q}%`)
+        .limit(8)
+      if (error) return []
+      return (usersData || []) as { id: string; email: string; full_name: string }[]
+    },
+    enabled: !!isCreator && memberSearch.trim().length >= 2,
+  })
+
+  const addMemberDirect = async (targetUser: { id: string; email: string; full_name: string }) => {
+    if (!id || !isCreator || addingUserId) return
+    setMemberError('')
+    setAddingUserId(targetUser.id)
+    try {
+      const { error } = await supabase
+        .from('group_members')
+        .insert({ group_id: id, user_id: targetUser.id })
+      if (error) throw error
+      showToast(`${targetUser.full_name || targetUser.email} added to group`)
+      setMemberSearch('')
+      await refetch()
+      qc.invalidateQueries({ queryKey: ['group', id] })
+      qc.invalidateQueries({ queryKey: ['dashboard'] })
+    } catch (err) {
+      setMemberError(err instanceof Error ? err.message : 'Failed to add member')
+    } finally {
+      setAddingUserId(null)
+    }
+  }
+
+  const saveGroupDetails = async () => {
+    if (!id || !isCreator || savingGroup) return
+    const trimmed = groupNameInput.trim()
+    if (!trimmed) return
+    setSavingGroup(true)
+    try {
+      const { error } = await supabase
+        .from('groups')
+        .update({ name: trimmed, group_type: groupCategoryInput })
+        .eq('id', id)
+      if (error) throw error
+      showToast('Group details updated')
+      refetch()
+      qc.invalidateQueries({ queryKey: ['group', id] })
+      qc.invalidateQueries({ queryKey: ['sidebar-groups'] })
+      qc.invalidateQueries({ queryKey: ['dashboard'] })
+    } catch (err) {
+      setMemberError(err instanceof Error ? err.message : 'Failed to update group')
+    } finally {
+      setSavingGroup(false)
+    }
+  }
 
   const inviteMember = async () => {
     if (!id || !user || inviting) return
@@ -102,12 +178,22 @@ export function GroupSettings() {
   }
 
   const removeMember = async (memberId: string, memberName: string) => {
-    if (!isCreator) return
+    if (!isCreator || removingMemberId) return
     if (!confirm(`Remove ${memberName} from this group?`)) return
-    await supabase.from('group_members').delete().eq('id', memberId)
-    showToast(`${memberName} removed`)
-    refetch()
-    qc.invalidateQueries({ queryKey: ['group', id] })
+    setMemberError('')
+    setRemovingMemberId(memberId)
+    try {
+      const { error } = await supabase.from('group_members').delete().eq('id', memberId)
+      if (error) throw error
+      showToast(`${memberName} removed`)
+      await refetch()
+      qc.invalidateQueries({ queryKey: ['group', id] })
+      qc.invalidateQueries({ queryKey: ['dashboard'] })
+    } catch (err) {
+      setMemberError(err instanceof Error ? err.message : 'Failed to remove member')
+    } finally {
+      setRemovingMemberId(null)
+    }
   }
 
   const revokeInvite = async (inviteId: string, email: string) => {
@@ -146,9 +232,152 @@ export function GroupSettings() {
       </div>
 
       <div className="page-body">
+        {/* Admin: Group Details */}
+        {isCreator && (
+          <div className="card" style={{ marginBottom: 20 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Shield size={16} style={{ color: 'var(--color-primary)' }} />
+                <h2 className="title-sm" style={{ margin: 0 }}>Group Details</h2>
+              </div>
+              <span className="badge" style={{ fontSize: 11 }}>Admin Access</span>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 10, alignItems: 'end' }}>
+              <div>
+                <label className="form-label" htmlFor="group-name-edit">Group Name</label>
+                <input
+                  id="group-name-edit"
+                  type="text"
+                  className="input"
+                  value={groupNameInput}
+                  onChange={(e) => setGroupNameInput(e.target.value)}
+                  placeholder="Group name"
+                />
+              </div>
+              <div>
+                <label className="form-label" htmlFor="group-category-edit">Category</label>
+                <select
+                  id="group-category-edit"
+                  className="input"
+                  value={groupCategoryInput}
+                  onChange={(e) => setGroupCategoryInput(e.target.value as GroupCategory)}
+                >
+                  <option value="trip">Trip</option>
+                  <option value="home">Home</option>
+                  <option value="couple">Couple</option>
+                  <option value="other">Other</option>
+                </select>
+              </div>
+            </div>
+            <div style={{ marginTop: 12 }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={saveGroupDetails}
+                disabled={savingGroup || !groupNameInput.trim()}
+              >
+                <Check size={14} />
+                {savingGroup ? 'Saving…' : 'Save changes'}
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Members */}
         <div className="card" style={{ marginBottom: 20 }}>
-          <h2 className="title-sm" style={{ marginBottom: 20 }}>Members ({members.length})</h2>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16, gap: 10, flexWrap: 'wrap' }}>
+            <div>
+              <h2 className="title-sm" style={{ margin: 0 }}>Members ({members.length})</h2>
+              <p className="caption" style={{ marginTop: 2 }}>
+                {isCreator
+                  ? 'As group admin, you can directly add registered users or remove members.'
+                  : 'Only the group admin can add or remove members directly.'}
+              </p>
+            </div>
+          </div>
+
+          {memberError && (
+            <div style={{
+              background: 'var(--color-error-bg)', color: 'var(--color-error)',
+              padding: '10px 12px', borderRadius: 'var(--radius-sm)',
+              fontSize: 13, marginBottom: 14,
+            }}>
+              {memberError}
+            </div>
+          )}
+
+          {/* Admin: Direct Add Member Search */}
+          {isCreator && (
+            <div style={{
+              marginBottom: 18,
+              padding: 14,
+              borderRadius: 'var(--radius-md)',
+              background: 'var(--color-canvas-soft-2)',
+              border: '1px solid var(--color-hairline)',
+            }}>
+              <label className="form-label" htmlFor="admin-add-member-search" style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
+                <UserPlus size={14} />
+                Add existing user directly
+              </label>
+              <div style={{ position: 'relative' }}>
+                <Search size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--color-muted)' }} />
+                <input
+                  id="admin-add-member-search"
+                  type="text"
+                  className="input"
+                  placeholder="Search SplitWise users by name or email…"
+                  value={memberSearch}
+                  onChange={(e) => setMemberSearch(e.target.value)}
+                  style={{ paddingLeft: 32 }}
+                />
+              </div>
+
+              {memberSearch.trim().length >= 2 && (
+                <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {searchingUsers ? (
+                    <p className="caption">Searching users…</p>
+                  ) : (() => {
+                    const memberIds = new Set(members.map(m => m.user_id))
+                    const available = searchResults.filter(u => !memberIds.has(u.id))
+                    if (available.length === 0) {
+                      return (
+                        <p className="caption">
+                          No matching non-member users found. Use "Invite a member" below to send an email invite.
+                        </p>
+                      )
+                    }
+                    return available.map(u => (
+                      <div key={u.id} style={{
+                        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+                        padding: '8px 10px', borderRadius: 'var(--radius-sm)',
+                        background: 'var(--color-canvas)', border: '1px solid var(--color-hairline)',
+                      }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                          <div className="avatar avatar-sm">{getInitials(u.full_name || u.email)}</div>
+                          <div style={{ minWidth: 0 }}>
+                            <p style={{ fontSize: 13, fontWeight: 500, color: 'var(--color-ink)', margin: 0 }} className="truncate">
+                              {u.full_name}
+                            </p>
+                            <p className="caption truncate" style={{ margin: 0 }}>{u.email}</p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => addMemberDirect(u)}
+                          disabled={addingUserId === u.id}
+                        >
+                          <Plus size={13} />
+                          {addingUserId === u.id ? 'Adding…' : 'Add'}
+                        </button>
+                      </div>
+                    ))
+                  })()}
+                </div>
+              )}
+            </div>
+          )}
+
           <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             {members.map((m) => {
               const memberUser = m.users
@@ -175,10 +404,13 @@ export function GroupSettings() {
                     <button
                       onClick={() => removeMember(m.id, memberUser?.full_name || 'Member')}
                       className="btn btn-ghost btn-sm"
+                      disabled={removingMemberId === m.id}
                       style={{ color: 'var(--color-error)' }}
                       aria-label={`Remove ${memberUser?.full_name}`}
+                      title="Remove member"
                     >
                       <UserMinus size={14} />
+                      Remove
                     </button>
                   )}
                 </div>
